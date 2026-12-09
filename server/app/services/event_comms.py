@@ -94,6 +94,28 @@ def event_timestamp(event: Event | None, moment: datetime | None,
     return f"{moment.astimezone(zone).strftime('%d %b %Y, %I:%M %p')} {name}"
 
 
+def event_zone_label(event: Event | None, moment: datetime | None,
+                     org: Organization | None = None) -> str:
+    """The event's zone as a reader recognises it: "Asia/Kolkata (IST, UTC+05:30)".
+
+    The IANA name is the unambiguous identity (IST alone is India, Ireland or Israel); the
+    abbreviation and UTC offset are what a reader knows, and both are read from the timezone
+    database AT `moment`, so nothing is hardcoded and a DST zone reads EST in January and EDT
+    in July. A zone with no letter abbreviation in the database (Asia/Dubai: "+04") shows its
+    offset only. Same fallback as event_zone(): the organization's zone, then UTC.
+    """
+    zone, name = event_zone(event, org)
+    if name == "UTC" or moment is None:
+        return name
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    local = moment.astimezone(zone)
+    raw = local.strftime("%z")                      # "+0530"
+    offset = f"UTC{raw[:3]}:{raw[3:5]}"
+    abbreviation = local.strftime("%Z")
+    return f"{name} ({abbreviation}, {offset})" if abbreviation.isalpha() else f"{name} ({offset})"
+
+
 # There is no User.timezone column anywhere in this codebase, so no recipient has an
 # authoritative zone to convert into. LVE explicitly forbids converting without one.
 RECIPIENT_LOCAL_SUPPORTED = False

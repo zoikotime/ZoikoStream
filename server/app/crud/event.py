@@ -69,6 +69,29 @@ def missed_clause(now: datetime | None = None):
                 Event.start_time < cutoff, ~_ever_broadcast())
 
 
+def reporting_window_clause(since: datetime, until: datetime):
+    """SQL: the event belongs to a "Last N days" report window [since, until].
+
+    `until` is NOW, never open-ended. An event is in the window when it started inside it,
+    when it was running across the window's start, while it is on air (whatever its schedule
+    says), when it was actually broadcast inside it, or - an unscheduled draft - when it was
+    created inside it. A future-scheduled event that has not started is none of these, so it
+    is not reported as history (bug reports #6 and #7: "Q4 product launch", scheduled for
+    2026-12-24, appeared under "Last 30 days" on 2026-12-05).
+
+    Boundaries are instants, inclusive at both ends; the caller's window is the same for an
+    organization in any timezone.
+    """
+    return or_(
+        and_(Event.start_time >= since, Event.start_time <= until),
+        and_(Event.end_time >= since,
+             or_(Event.start_time.is_(None), Event.start_time <= until)),
+        Event.status.in_(ON_AIR_STATUSES),
+        and_(Event.start_time.is_(None), Event.created_at >= since),
+        Event.id.in_(select(BroadcastSession.event_id).where(BroadcastSession.started_at >= since)),
+    )
+
+
 def display_states(db, events, now: datetime | None = None) -> dict:
     """{event_id: (display_status, start_overdue)} for a page of events, in one query.
 
@@ -319,8 +342,14 @@ def unique_event_slug(db, org_id, base: str, exclude_id=None) -> str:
 
 def list_events(db, org_id, q=None, status=None, host_id=None, date_from=None, date_to=None,
                 sort_by="created_at", order="desc", page=1, page_size=20, display_status=None,
-                now: datetime | None = None):
+                now: datetime | None = None,
+                window: tuple[datetime, datetime] | None = None):
+    """`window` is a reporting window (since, until) from services/org.reporting_window: the
+    Audience page's table uses the same window, and so the same events, as its KPI row,
+    attendance and insights. `date_from`/`date_to` keep their plain start-time meaning."""
     stmt = select(Event).where(Event.org_id == org_id, Event.deleted_at.is_(None))
+    if window is not None:
+        stmt = stmt.where(reporting_window_clause(*window))
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(or_(func.lower(Event.title).like(like),
@@ -381,6 +410,19 @@ def status_counts(db, org_id) -> dict:
     ).all()
     found = dict(rows)
     return {status: int(found.get(status, 0)) for status in EVENT_STATUSES}
+
+
+def listed_total(counts: dict) -> int:
+    """How many events GET /events lists with no filter, from `status_counts`' CANONICAL counts.
+
+    list_events' own default is every non-deleted event except archived, so this is every
+    status except archived. Bug #14: the Events page summed every key of `display_counts`.
+    That dict also carries the derived `upcoming` bucket, an aggregate of statuses already
+    counted under their own names, so each upcoming event was counted twice: the card read 05
+    over a list of 3. Never pass `display_counts` here.
+    """
+    return sum(int(n) for status, n in counts.items()
+               if status in EVENT_STATUSES and status != "archived")
 
 
 def display_status_counts(db, org_id, now: datetime | None = None) -> dict:

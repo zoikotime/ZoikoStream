@@ -349,7 +349,13 @@ export function useViewerLanguage() {
 }
 
 /** "Saturday, 3 October 2026 at 14:00 GMT+5:30" in the viewer's own zone, and the same
- *  instant in UTC — §6.3's "local event time + persistent UTC". */
+ *  instant in UTC — §6.3's "local event time + persistent UTC".
+ *
+ *  `date` ("Dec 30, 2026") and `time` ("11:00 AM GMT+5:30") are that same local moment
+ *  split for the banner and the About tab. Every place on the viewer page that shows when
+ *  the event starts reads it from here, so they share one zone and cannot disagree: the
+ *  banner used to slice the UTC ISO string instead and print an unlabelled "05:30" over a
+ *  pre-event card saying "11:00 AM GMT+5:30" (bug report #1). */
 // eslint-disable-next-line react-refresh/only-export-components
 export function formatEventTimes(iso, lang) {
   if (!iso) return null;
@@ -363,5 +369,9 @@ export function formatEventTimes(iso, lang) {
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
     hour12: false, timeZone: "UTC",
   }).format(d);
-  return { local, utc: `${utc} UTC` };
+  const date = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" }).format(d);
+  const time = new Intl.DateTimeFormat(lang, {
+    hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+  }).format(d);
+  return { local, utc: `${utc} UTC`, date, time };
 }

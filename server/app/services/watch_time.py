@@ -28,6 +28,15 @@ Telemetry Model:
    - No telemetry -> watch_hours=None, total_watch_seconds=None (UI: "—")
    - Telemetry measured with 0 duration -> watch_hours=0.0, total_watch_seconds=0 (UI: "0 min")
    - Telemetry measured with >0 duration -> exact watch_hours / total_watch_seconds
+6. Never on air (when the caller passes `on_air=False`, see went_on_air):
+   - A viewer joins the event's live channel on the pre-show screen, before anything is on
+     air, and every record above follows that connection: the ledger, the sampler's
+     snapshots (also written while the studio is only in preview) and the summary the room
+     finalizes when it closes. An event whose broadcast never went on air therefore has no
+     stream watch time and no stream audience, whatever those records hold - the rule
+     services/audience.record_leave already applies ("a page left open on the pre-show
+     screen ... earns nothing"). It reads 0 when anything was recorded and stays unmeasured
+     when nothing was.
 """
 
 from __future__ import annotations
@@ -86,6 +95,17 @@ def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
         else:
             merged.append((cur_start, cur_end))
     return merged
+
+
+def went_on_air(b_sessions: list[Any] | None) -> bool:
+    """Whether any of an event's broadcasts ever went on air.
+
+    BroadcastSession.started_at is written only at go-live (services/broadcast.py, the one
+    path that puts a session live), so a session without it never went on air: a studio left
+    in preview, or one opened and closed again. Anyone watching then was on the pre-show
+    screen.
+    """
+    return any(getattr(bs, "started_at", None) is not None for bs in (b_sessions or []))
 
 
 def calculate_peak_concurrent(merged_intervals_by_identity: dict[str, list[tuple[float, float]]]) -> int:
@@ -266,15 +286,47 @@ def aggregate_event_watch_time(
     event_start: Any = None,
     event_end: Any = None,
     summary_override: dict | None = None,
+    on_air: bool | None = None,
 ) -> dict:
     """Authoritatively resolves watch time for a single event by checking:
     1. Stored / persisted analytics summary (if available).
     2. Real-time active and completed viewer sessions.
     3. Snapshots integral (fallback for historical events).
     4. Unmeasured (returns None).
+
+    `on_air=False` (went_on_air of the event's broadcasts): nothing was ever on air, so
+    whatever those sources recorded is pre-show time - a measured zero if any of them holds
+    anything, unmeasured if none does. None or True resolves the sources as recorded.
     """
     now = now_ts if now_ts is not None else time.time()
     end_ts = _to_timestamp(event_end)
+
+    if on_air is False:
+        recorded = (
+            bool(summary_override and summary_override.get("measured"))
+            or bool(sessions and calculate_viewer_watch_time(
+                sessions, now_ts=now, event_end_ts=end_ts)["measured"])
+            or bool(snaps)
+        )
+        if recorded:
+            return {
+                "total_watch_seconds": 0,
+                "average_watch_seconds": 0,
+                "watch_hours": 0.0,
+                "measured": True,
+                "viewer_count": 0,
+                "peak_concurrent": 0,
+                "source": "not_on_air",
+            }
+        return {
+            "total_watch_seconds": None,
+            "average_watch_seconds": None,
+            "watch_hours": None,
+            "measured": False,
+            "viewer_count": 0,
+            "peak_concurrent": 0,
+            "source": "none",
+        }
 
     # 1. Stored summary override (e.g. from finalized event in DB or Redis)
     if summary_override and summary_override.get("measured"):
@@ -347,8 +399,14 @@ def build_event_analytics_aggregate(
     reaction_count: int = 0,
     poll_votes: int = 0,
     now_ts: float | None = None,
+    on_air: bool | None = None,
 ) -> dict:
     """Canonical, authoritative per-event analytics aggregate.
+
+    `on_air=False` (went_on_air of `b_sessions`): the event never went on air, so it has no
+    stream audience - watch time as in aggregate_event_watch_time, and no peak concurrency
+    (the sampler raises a preview session's peak_viewers and writes preview snapshots too).
+    None or True keeps every source as recorded.
 
     Unified data source across:
     - Summary cards (KPIs)
@@ -364,9 +422,12 @@ def build_event_analytics_aggregate(
     snaps = snaps or []
     sessions = sessions or []
 
-    # Calculate effective peak concurrency across sources
-    bs_peak = max((getattr(s, "peak_viewers", 0) or 0 for s in b_sessions), default=0)
-    snap_peak = max((getattr(s, "viewers", 0) or 0 for s in snaps), default=0)
+    # Calculate effective peak concurrency across sources. Never on air: pre-show audience.
+    if on_air is False:
+        bs_peak = snap_peak = 0
+    else:
+        bs_peak = max((getattr(s, "peak_viewers", 0) or 0 for s in b_sessions), default=0)
+        snap_peak = max((getattr(s, "viewers", 0) or 0 for s in snaps), default=0)
 
     # Resolve authoritative watch time and peak concurrency
     agg = aggregate_event_watch_time(
@@ -377,6 +438,7 @@ def build_event_analytics_aggregate(
         event_start=event_start,
         event_end=event_end,
         summary_override=summary_override,
+        on_air=on_air,
     )
 
     effective_peak = max(bs_peak, snap_peak, agg.get("peak_concurrent", 0))

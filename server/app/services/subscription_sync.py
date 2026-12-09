@@ -41,12 +41,22 @@ a read of a subscription id our own row already holds.
 
 Distinct from `maintenance.reconcile_stripe_subscriptions`, which sweeps every linked row and
 deliberately only REPORTS divergence as audit evidence. This repairs ONE row, on demand, and
-only the specific divergence described above.
+only the specific divergences described here.
+
+THE RENEWAL CASE (bug #11)
+--------------------------
+The same missing-webhook shape, one step later. `current_period_end` advances only when the
+renewal's `customer.subscription.updated` is applied. Without it, an active row keeps the
+boundary that has already passed, and the Billing card read "Renews on Nov 14, 2026" on Dec 5.
+An `active` row whose period end has passed is therefore also eligible. Stripe's own current
+period end is recorded through the same applier, and nothing else changes unless Stripe
+reports a different state, which then takes the ordinary Section 12 route above.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
@@ -80,6 +90,37 @@ SYNC_NOT_NEEDED = "not_needed"      # this row is not in the stuck shape
 SYNC_UNMAPPABLE = "unmappable"      # Stripe's answer has no Section 12 / plan counterpart
 SYNC_REFUSED = "refused"            # the state machine rejected the transition
 SYNC_PROVIDER_ERROR = "provider_error"
+# Same state at Stripe, but Stripe's period end differs from ours: recorded (bug #11).
+SYNC_PERIOD_REFRESHED = "period_refreshed"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _period_has_passed(sub: Subscription) -> bool:
+    """True when an `active` row's stored period end is at or before now.
+
+    That is what a missed renewal webhook leaves behind (bug #11). Stripe renews a
+    subscription at its boundary and reports the next one in `customer.subscription.updated`.
+    When that delivery never lands, the boundary stays in the past forever and the Billing
+    card showed it as "Renews on" a date already gone.
+
+    Only `active`. A `plan_change_scheduled` row whose boundary has passed is a change that is
+    now DUE, and maintenance.apply_scheduled_plan_changes handles it. Re-reading Stripe here
+    would walk it back to `active` and strand the pending change. Trials end rather than renew,
+    and a past-due row is already the provider's answer to a failed renewal.
+    """
+    if normalize_subscription_state(sub.status) != "active":
+        return False
+    end = _aware(sub.current_period_end)
+    return end is not None and end <= _now()
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def needs_checkout_linkage(sub: Subscription | None) -> bool:
@@ -113,9 +154,13 @@ def needs_provider_sync(sub: Subscription | None) -> bool:
     state does not entitle the tenant to anything.
 
     Deliberately narrow. It is the condition for spending a Stripe API call, so it must not be
-    true for a healthy row — an active subscription answers False and is never re-read. It is
-    also self-limiting: a successful sync moves the row into an entitled state, after which this
-    returns False forever.
+    true for a healthy row: an active subscription whose period end is still ahead answers
+    False and is never re-read. It is also self-limiting: a successful sync moves the row into
+    an entitled state, after which this returns False.
+
+    It ALSO answers True for an `active` row whose period end has already passed
+    (`_period_has_passed`, bug #11). That is the renewal webhook gone missing. Recording
+    Stripe's next boundary moves it ahead again, after which this is False once more.
 
     It ALSO answers True for an unlinked paid checkout (`needs_checkout_linkage`), because that
     row is stuck in a way no local state can resolve either — and, unlike the case above, it
@@ -127,9 +172,14 @@ def needs_provider_sync(sub: Subscription | None) -> bool:
         return True
     if not has_live_provider_subscription(sub):
         return False
-    return normalize_subscription_state(sub.status) not in {
+    if normalize_subscription_state(sub.status) not in {
         normalize_subscription_state(s) for s in SUBSCRIPTION_ENTITLED_STATES
-    }
+    }:
+        return True
+    # Bug #11: a live `active` subscription whose period end has already passed. Still
+    # narrow: a healthy row has a boundary ahead of it and answers False. Self-limiting too:
+    # once Stripe's next boundary is recorded, it is ahead again.
+    return _period_has_passed(sub)
 
 
 def _legal_route(current: str | None, target: str) -> list[str]:
@@ -268,6 +318,27 @@ def sync_from_provider(db: Session, sub: Subscription, *, actor=None) -> dict:
 
     if normalize_subscription_state(sub.status) == target and (
             plan is None or sub.plan_id == plan.id):
+        # Same state, but our period end has PASSED and Stripe's differs: the renewal webhook
+        # that carries the next boundary was missed (bug #11). It is recorded through the same
+        # applier the webhook uses. A same-state replay there writes the period and changes
+        # nothing else. Only Stripe's own value is written. When Stripe has none, or the same
+        # one, nothing is. A row whose period end is still ahead is current and left exactly as
+        # it was, so a repeated sync of a healthy row changes nothing.
+        remote_end = remote.current_period_end
+        if (_period_has_passed(sub) and remote_end is not None
+                and _aware(remote_end) != _aware(sub.current_period_end)):
+            admin_crud.apply_subscription_provider_event(
+                db, sub,
+                new_state=target,
+                plan=plan,
+                stripe_customer_id=remote.stripe_customer_id,
+                current_period_end=remote_end,
+                reason="stripe:reconcile_on_read",
+                actor=actor,
+            )
+            db.commit()
+            log.info("subscription %s: period end refreshed from Stripe", sub.id)
+            return {"outcome": SYNC_PERIOD_REFRESHED, "applied": True, "state": sub.status}
         return {"outcome": SYNC_ALREADY_CURRENT, "applied": False, "state": sub.status}
 
     # Walk the LEGAL route, which is not always one hop.

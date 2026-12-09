@@ -565,6 +565,8 @@ def sync_subscription_from_provider(org: Organization = Depends(get_my_org_admin
     The console calls this when it holds a live provider subscription it cannot identify —
     `checkout_locked` with no entitled plan — which is the shape a missed
     `customer.subscription.created` leaves behind. A repair for that divergence, not a refresh.
+    It also calls this when the overview reports `renewal.state == "renewal_pending"`: an
+    active row whose period end has passed because the renewal webhook was missed (bug #11).
 
     Reads only. It cannot create a subscription (the sole provider call is a retrieve of an id
     we already hold), cannot bypass the duplicate-checkout 409, and every state change still

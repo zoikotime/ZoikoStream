@@ -21,7 +21,7 @@
 // the customer never agreed to, under a word implying they had.
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api", () => ({
   default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
@@ -76,6 +76,15 @@ async function mount(entitlements) {
 beforeEach(() => {
   vi.clearAllMocks();
   window.history.replaceState({}, "", "/organization/billing");
+  // These mounts carry no server `renewal`, so the card judges "still ahead" itself (bug #11).
+  // The clock is pinned before both dates, so "a future trial end" and "a future period end"
+  // stay future whatever day the suite runs on. Only Date is faked; timers stay real.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-01T12:00:00Z"));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("a trialing subscription", () => {
@@ -128,21 +137,36 @@ describe("an active paid subscription", () => {
     expect(line).toMatch(/Dec/i);
   });
 
-  it("says nothing at all when no renewal date is recorded", async () => {
-    // A backend gap should surface as a gap, not as invented copy.
+  it("says the renewal date is unavailable when none is recorded, and invents none", async () => {
+    // A backend gap surfaces as a gap, stated plainly (bug #11), never as an invented date.
     await mount({ status: "active", trial_ends_at: null, current_period_end: null });
     expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
     expect(screen.queryByText("In trial")).not.toBeInTheDocument();
+    expect(screen.getByText("Renewal date unavailable")).toBeInTheDocument();
   });
 });
 
-describe("other states keep the existing wording", () => {
-  for (const status of ["past_due", "plan_change_scheduled", "canceled"]) {
-    it(`${status} still reads as a renewal date`, async () => {
-      await mount({ status, trial_ends_at: null, current_period_end: PERIOD_END });
-      expect(screen.getByText(/Renews on/)).toBeInTheDocument();
-    });
-  }
+// Bug #11 changed this block. It used to assert "Renews on" for past_due and canceled as
+// well. That was the defect itself: a past-due or cancelled plan is not going to renew on its
+// old period end. Only a scheduled plan change still renews on its boundary.
+describe("other states", () => {
+  it("plan_change_scheduled still reads as a renewal date", async () => {
+    await mount({ status: "plan_change_scheduled", trial_ends_at: null,
+                  current_period_end: PERIOD_END });
+    expect(screen.getByText(/Renews on/)).toBeInTheDocument();
+  });
+
+  it("past_due says the payment is past due, not that the plan renews", async () => {
+    await mount({ status: "past_due", trial_ends_at: null, current_period_end: PERIOD_END });
+    expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Payment past due/)).toBeInTheDocument();
+  });
+
+  it("canceled says it is cancelled, not that the plan renews", async () => {
+    await mount({ status: "canceled", trial_ends_at: null, current_period_end: PERIOD_END });
+    expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Subscription cancelled/)).toBeInTheDocument();
+  });
 });
 
 describe("the predicate itself", () => {

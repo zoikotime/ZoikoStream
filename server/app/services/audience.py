@@ -29,11 +29,12 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..countries import COUNTRY_NAMES
+from ..crud.event import reporting_window_clause
 from ..models import (
     CLIENT_TYPES,
     DENIAL_REASONS,
@@ -323,10 +324,12 @@ def insights(db: Session, org, range_key: str = "30d", event_id: uuid.UUID | Non
     Every figure counts one identified viewer per event (a viewer of two events counts in
     both), never socket reconnects. Staff are never recorded, so never counted.
     """
-    from .org import ANALYTICS_RANGES   # local import: org imports far more than this module
+    from .org import reporting_window   # local import: org imports far more than this module
 
     whole_event = whole_event and event_id is not None
-    since = None if whole_event else _now() - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"])
+    # One window for the whole Audience page (bug report #7): the same (since, until) the KPI
+    # row, attendance and events table use, ending now.
+    since, until = (None, None) if whole_event else reporting_window(range_key)
     sessions_where = [AudienceSession.org_id == org.id]
     denials_where = [JoinDenial.org_id == org.id]
     if since is not None:
@@ -360,12 +363,14 @@ def insights(db: Session, org, range_key: str = "30d", event_id: uuid.UUID | Non
     # the live stream. Every link-shareable event asks viewers to register and a private one
     # registers its invitees (routers/events.registration_gate_required), so the measure is
     # "not applicable" exactly when nobody registered — never a 0% over nothing.
+    #
+    # A future-scheduled event is not in the window (bug report #7): its registrations exist
+    # before it does, and counting them would report people who cannot yet have attended.
+    # Viewer sessions and blocked joins above are records of something that happened at a
+    # stated time, so they keep their own timestamps as their window.
     event_scope = [Event.org_id == org.id, Event.deleted_at.is_(None)]
     if since is not None:
-        event_scope.append(or_(
-            Event.start_time >= since, Event.end_time >= since, Event.status.in_(("live", "degraded")),
-            and_(Event.start_time.is_(None), Event.created_at >= since),
-            Event.id.in_(select(BroadcastSession.event_id).where(BroadcastSession.started_at >= since))))
+        event_scope.append(reporting_window_clause(since, until))
     if event_id is not None:
         event_scope.append(Event.id == event_id)
     staff_emails = select(func.lower(User.email)).where(User.org_id == org.id)

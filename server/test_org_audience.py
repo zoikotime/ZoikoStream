@@ -67,7 +67,11 @@ def world():
         ev = _event(db, rich, creator)
         made["events"] = [ev.id]
 
-        db.add(BroadcastSession(event_id=ev.id, org_id=rich.id, status="ended", peak_viewers=4))
+        # A broadcast that went on air (started_at is written only at go-live): a session
+        # without it never left preview, and its audience is pre-show, not measured (bug #15).
+        db.add(BroadcastSession(event_id=ev.id, org_id=rich.id, status="ended", peak_viewers=4,
+                                started_at=ev.start_time,
+                                ended_at=ev.start_time + timedelta(hours=1)))
         # Cumulative counters exactly as the sampler writes them.
         for _ in range(3):
             db.add(AnalyticsSnapshot(event_id=ev.id, org_id=rich.id, viewers=2, participants=2,

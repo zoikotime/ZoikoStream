@@ -25,6 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   FiClock, FiHardDrive, FiUsers, FiCalendar, FiCreditCard, FiCheck, FiMail, FiFileText,
+  FiAlertTriangle,
 } from "react-icons/fi";
 import { cx, ACCENT } from "../../ui/tokens";
 import api, { diagnoseLoadError, errMsg, transportMessage } from "../../api";
@@ -36,7 +37,7 @@ import Spinner from "../../ui/Spinner";
 import { fmtDate } from "../../data/events";
 import { SUPPORTS_IN_APP_CHECKOUT } from "../../platform";
 import { onAppResume, openExternal } from "../../native/bridge";
-import { visiblePlans, planCta, downgradePath, isRankedPlan, isTrialing } from "./planPresentation";
+import { visiblePlans, planCta, downgradePath, isRankedPlan, renewalStatus } from "./planPresentation";
 
 const METER_ICON = { Storage: FiHardDrive, Members: FiUsers, "Streaming hours": FiClock };
 const METER_ACCENT = { Storage: "blue", Members: "emerald", "Streaming hours": "violet" };
@@ -372,6 +373,27 @@ export default function OrganizationBilling() {
     return () => { cancelled = true; };
   }, [unmappedSubscription, reloadOverview, syncAttempt]);
 
+  // ── A billing period that ended with no renewal recorded (bug #11) ──────────────────────
+  // The SERVER reports `renewal.state === "renewal_pending"` when the stored period end has
+  // passed on a renewing subscription: the shape a missed renewal webhook leaves behind. The
+  // same read-only endpoint asks Stripe for its current period end and records it the way the
+  // webhook would have. Asked once per visit, only on the server's word (never the browser
+  // clock), and quietly. If Stripe cannot be read, the card keeps saying the renewal is
+  // unconfirmed, which is still true; no banner is raised over a date question. An
+  // unidentified subscription is left to the repair above.
+  const stalePeriod = ent?.renewal?.state === "renewal_pending" && !unmappedSubscription;
+  const periodSyncAttempted = useRef(false);
+  useEffect(() => {
+    if (!stalePeriod || periodSyncAttempted.current) return undefined;
+    periodSyncAttempted.current = true;
+    // No cancellation flag: the ref already allows one request per mount, and under
+    // StrictMode's mount/unmount/mount a flag set by the cleanup would drop the only answer.
+    api.post("/organization/billing/sync")
+      .then(({ data }) => { if (data?.synced) reloadOverview?.(); })
+      .catch(() => {});
+    return undefined;
+  }, [stalePeriod, reloadOverview]);
+
   const [changing, setChanging] = useState(null);
 
   // Schedule a plan/cadence change for the end of the current period. Sends the SAME canonical
@@ -530,25 +552,40 @@ export default function OrganizationBilling() {
                       agreed to, under a word that implies they had. When a trial has no end
                       date on record the honest answer is to say it is a trial and name no
                       date, which is what the absent branch below does. */}
+                  {/* Bug #11: "Renews on" is said ONLY for a boundary that is still ahead.
+                      A period end that has passed with no renewal recorded (a missed
+                      renewal webhook) reads as unconfirmed, with the date it ended. A
+                      past-due, cancelled, expired or suspended subscription says that
+                      instead, and a missing date says the date is unavailable. No date is
+                      ever invented. The state comes from the backend; see renewalStatus. */}
                   {(() => {
-                    const trialing = isTrialing(ent?.status);
-                    const when = trialing ? ent?.trial_ends_at : ent?.current_period_end;
-                    if (!when) {
-                      // Only worth saying for a trial: "no renewal date recorded" on a paid
-                      // plan is a backend gap, and inventing a line about it here would hide
-                      // it rather than report it.
-                      return trialing ? (
-                        <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-                          <FiCalendar /> In trial
-                        </span>
-                      ) : null;
-                    }
-                    return (
-                      <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-                        <FiCalendar />
-                        {trialing ? "Trial ends" : "Renews"} on {fmtDate(when)}
+                    const line = (text, tone = "muted") => (
+                      <span
+                        data-testid="renewal-line"
+                        className={`inline-flex items-center gap-2 text-sm ${tone === "warn"
+                          ? "text-amber-700 dark:text-amber-400"
+                          : "text-slate-500 dark:text-slate-400"}`}
+                      >
+                        {tone === "warn" ? <FiAlertTriangle /> : <FiCalendar />} {text}
                       </span>
                     );
+                    const { state, date } = renewalStatus(ent);
+                    const on = date ? ` on ${fmtDate(date)}` : "";
+                    switch (state) {
+                      case "renews": return line(`Renews${on}`);
+                      case "renewal_pending":
+                        return line(`Renewal not yet confirmed — billing period ended${on}`, "warn");
+                      case "unknown": return line("Renewal date unavailable");
+                      case "past_due": return line("Payment past due", "warn");
+                      case "canceled": return line(`Subscription cancelled${on}`);
+                      case "expired": return line(`Subscription expired${on}`);
+                      case "suspended": return line("Subscription suspended", "warn");
+                      case "trial_ends": return line(`Trial ends${on}`);
+                      case "trial_ended": return line(`Trial ended${on}`);
+                      case "trial": return line("In trial");
+                      case "pending_activation": return line("Activation pending");
+                      default: return null;
+                    }
                   })()}
                 </div>
               </div>
@@ -880,8 +917,11 @@ export default function OrganizationBilling() {
                             // The confirmation carries the one fact that makes this safe to
                             // click: nothing changes today. Same convention the rest of the
                             // console uses for a consequential action.
-                            const when = ent?.current_period_end
-                              ? ` on ${fmtDate(ent.current_period_end)}`
+                            // Dated only when that date is still ahead (bug #11): a boundary
+                            // that has already passed is not when anything will happen.
+                            const next = renewalStatus(ent);
+                            const when = next.state === "renews" && next.date
+                              ? ` on ${fmtDate(next.date)}`
                               : " at the end of your current billing period";
                             if (!window.confirm(
                               `Move to ${p.name}${when}?\n\n`

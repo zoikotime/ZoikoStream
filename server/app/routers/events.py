@@ -82,6 +82,7 @@ from ..services import event_closeout
 from ..services import event_ops
 from ..services import event_audit
 from ..services import ops as ops_svc
+from ..services import org as org_svc
 from ..services import event_planning
 from ..services import moderation as mod
 from ..services import webhooks
@@ -214,6 +215,10 @@ def list_events(
     host: uuid.UUID | None = Query(None, description="filter by created_by (event owner)"),
     date_from: datetime | None = Query(None),
     date_to: datetime | None = Query(None),
+    # A historical reporting window, decided here rather than by the browser's clock: the
+    # last N days ENDING NOW, over exactly the events the Audience page's summary, attendance
+    # and insights count (services/org.reporting_window). Omitted = no window, as before.
+    range_: str | None = Query(None, alias="range", pattern="^(7d|30d|90d|12m)$"),
     sort_by: str = Query("created_at"),
     order: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
@@ -224,7 +229,8 @@ def list_events(
     items, total = crud.list_events(db, user.org_id, q=q, status=status_, host_id=host,
                                     date_from=date_from, date_to=date_to,
                                     sort_by=sort_by, order=order, page=page, page_size=page_size,
-                                    display_status=display_status)
+                                    display_status=display_status,
+                                    window=org_svc.reporting_window(range_) if range_ else None)
     # One grouped query for the whole page, not a subquery per row. Scoped implicitly: the
     # ids come from list_events, which already filtered on the caller's own org.
     counts = crud.registration_counts(db, [e.id for e in items])
@@ -250,9 +256,16 @@ def event_status_counts(user: User = Depends(get_current_user), db: Session = De
     loaded). Every status in EVENT_STATUSES is present, zero included.
 
     `counts` is the canonical lifecycle. `display_counts` is what the Events page shows:
-    Missed counted on its own, and Scheduled meaning upcoming only."""
-    return {"counts": crud.status_counts(db, user.org_id),
+    Missed counted on its own, and Scheduled meaning upcoming only.
+
+    `total` is how many events GET /events lists with no filter (every non-deleted event
+    except archived). It is the number the "All events" card and tab show, so they always
+    describe the same events as the unfiltered list (bug #14). Do not rebuild it by summing
+    `display_counts`: its derived `upcoming` bucket repeats events counted elsewhere."""
+    counts = crud.status_counts(db, user.org_id)
+    return {"counts": counts,
             "display_counts": crud.display_status_counts(db, user.org_id),
+            "total": crud.listed_total(counts),
             "attention": _attention_counts(db, user.org_id)}
 
 
@@ -364,9 +377,16 @@ def create_event(data: EventCreate, background: BackgroundTasks, admin: User = D
     # short-circuit inside that helper and can never reach a preference check.
     if notif_svc.should_send_operational_notification(family="EVT-001",
                                                       org=admin.organization):
+        # In the event's own timezone, named (bug report #10) - never the stored UTC instant's
+        # bare wall-clock time. Rendered now, from the committed row, by the same helpers every
+        # other event email uses; an event with no timezone falls back as event_zone documents.
         background.add_task(
             send_event_created_email,
-            admin.email, admin.full_name, event.title, event.start_time, event.status,
+            admin.email, admin.full_name, event.title,
+            event_comms.event_timestamp(event, event.start_time, admin.organization)
+            if event.start_time else None,
+            event_comms.event_zone_label(event, event.start_time, admin.organization),
+            event.status,
         )
 
     return event
@@ -1172,6 +1192,11 @@ def _set_role(db, admin, event_id, role, user_ids, background: BackgroundTasks):
 
     org_name = admin.organization.name if admin.organization else None
     event_url = _console_url(role, ev.id)
+    # The self-host confirmation states the start in the event's own timezone, named (bug
+    # report #10), rendered by the same helpers every other event email uses.
+    starts = (event_comms.event_timestamp(ev, ev.start_time, admin.organization)
+              if ev.start_time else None)
+    zone = event_comms.event_zone_label(ev, ev.start_time, admin.organization)
     # Sent HERE, inside the request, not as BackgroundTasks (BUG-009). Queued after the
     # response, a failure was invisible: _send swallows it into a log line, the UI had already
     # said "created", and on Cloud Run work after the response runs with CPU throttled. Now
@@ -1194,7 +1219,7 @@ def _set_role(db, admin, event_id, role, user_ids, background: BackgroundTasks):
         try:
             if role == "host" and u.id == admin.id:
                 email_sent[u.id] = send_self_host_confirmation_email(
-                    u.email, u.full_name, ev.title, org_name, ev.start_time, event_url)
+                    u.email, u.full_name, ev.title, org_name, starts, zone, event_url)
             else:
                 email_sent[u.id] = send_assignment_email(
                     u.email, u.full_name, ev.title, role, org_name, event_url)

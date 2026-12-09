@@ -36,6 +36,9 @@ from ..models import (
 # right now, and a long window is only ever useful to someone who is not.
 RECOVERY_TTL_MINUTES = 15
 RECOVERY_LOCKOUT_MINUTES = 30
+# How long a recovery-contact confirmation link stays redeemable. Named so the challenge and
+# the email that states its lifetime read the same number.
+RECOVERY_CONTACT_TTL_MINUTES = 60
 
 # Six digits, not four. 10^6 with a 5-attempt lockout and a 15-minute window is a very
 # different proposition from 10^4 with unlimited tries, which is what this replaced.
@@ -97,12 +100,16 @@ def active_recovery(db: Session, user: User) -> AccountRecovery | None:
     )
 
 
-def start_recovery(db: Session, user: User) -> tuple[AccountRecovery, str, bool]:
+def start_recovery(db: Session, user: User) -> tuple[AccountRecovery, str, bool, datetime]:
     """Begin (or reuse) a recovery and mint a fresh code.
 
-    Returns (recovery, raw_code, is_new). A second request while one is already in flight
-    reuses the same recovery row and rotates the code — so "resend" cannot be used to farm
-    a fresh attempt budget, because `failed_attempts` lives on the recovery, not the code.
+    Returns (recovery, raw_code, is_new, code_expires_at). A second request while one is
+    already in flight reuses the same recovery row and rotates the code — so "resend" cannot
+    be used to farm a fresh attempt budget, because `failed_attempts` lives on the recovery,
+    not the code.
+
+    `code_expires_at` is the stored challenge's own expiry, so the email can state exactly
+    the deadline verify_code/consume_code enforce instead of recomputing one of its own.
     """
     recovery = active_recovery(db, user)
     is_new = recovery is None
@@ -124,16 +131,17 @@ def start_recovery(db: Session, user: User) -> tuple[AccountRecovery, str, bool]
         stale.superseded_at = _now()
 
     raw = _new_code()
+    expires_at = _now() + timedelta(minutes=RECOVERY_TTL_MINUTES)
     db.add(IdentityChallenge(
         user_id=user.id,
         purpose=ACCOUNT_RECOVERY,
         token_hash=_hash(raw),
-        expires_at=_now() + timedelta(minutes=RECOVERY_TTL_MINUTES),
+        expires_at=expires_at,
     ))
     recovery.status = RECOVERY_ADDITIONAL_VERIFICATION
     db.commit()
     db.refresh(recovery)
-    return recovery, raw, is_new
+    return recovery, raw, is_new, expires_at
 
 
 def is_locked(recovery: AccountRecovery) -> bool:
@@ -252,12 +260,15 @@ def recovery_recipients(user: User) -> list[str]:
 
 # ── Recovery contact (IDN-006) ──────────────────────────────────────────────────────────
 
-def start_recovery_contact_change(db: Session, user: User, new_address: str) -> str:
+def start_recovery_contact_change(db: Session, user: User,
+                                  new_address: str) -> tuple[str, datetime]:
     """Nominate a recovery address and mint a challenge sent TO that address.
 
     The nomination is parked in `recovery_email_pending` and is not honoured anywhere until
     the challenge is redeemed. Proving control of the destination before trusting it is the
     whole security property here.
+
+    Returns (raw_token, expires_at): the challenge's own expiry, for the confirmation email.
     """
     for stale in db.scalars(
         select(IdentityChallenge).where(
@@ -270,15 +281,16 @@ def start_recovery_contact_change(db: Session, user: User, new_address: str) -> 
         stale.superseded_at = _now()
 
     raw = secrets.token_urlsafe(32)
+    expires_at = _now() + timedelta(minutes=RECOVERY_CONTACT_TTL_MINUTES)
     user.recovery_email_pending = new_address.lower()
     db.add(IdentityChallenge(
         user_id=user.id,
         purpose=RECOVERY_CONTACT,
         token_hash=_hash(raw),
-        expires_at=_now() + timedelta(minutes=60),
+        expires_at=expires_at,
     ))
     db.commit()
-    return raw
+    return raw, expires_at
 
 
 def confirm_recovery_contact(db: Session, raw_token: str) -> User | None:
