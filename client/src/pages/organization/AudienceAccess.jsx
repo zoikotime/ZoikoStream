@@ -64,10 +64,6 @@ const fillTone = (pct) => {
   return "success";
 };
 
-// Days per range key, so the events list can be filtered by the SAME window the KPI row and
-// the attendance panel use. The range buttons used to reload only the attendance panel, which
-// left the table and the four cards showing every event regardless of the selection.
-const RANGE_DAYS = { "7d": 7, "30d": 30, "90d": 90 };
 // The table's orders, as `${key}:${dir}` over SORT_FIELD's keys (start_time is the default).
 const SORT_OPTIONS = [
   ["start_time:desc", "Newest start"],
@@ -299,14 +295,13 @@ export default function AudienceAccess() {
     return () => clearTimeout(t);
   }, [qInput]);
 
-  const sinceIso = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - (RANGE_DAYS[range] ?? 30));
-    return d.toISOString();
-  }, [range]);
-
   // Server-side throughout: the window, the search and the page are all decided by the API,
   // so the table is never a client-side slice of an unbounded fetch.
+  //
+  // The window is the same `range` key the KPI row, attendance and insights send, so the
+  // server applies ONE definition to all of them: the last N days ending now. It used to be a
+  // browser-computed `date_from` with no upper bound, which kept every future-scheduled event
+  // in a "Last 30 days" table and its CSV (bug report #7).
   const events = useApi(() =>
     api
       .get("/events", {
@@ -314,7 +309,7 @@ export default function AudienceAccess() {
           page,
           page_size: PAGE_SIZE,
           q: q || undefined,
-          date_from: sinceIso,
+          range,
           sort_by: (sort && SORT_FIELD[sort.key]) || "start_time",
           order: sort?.dir || "desc",
         },

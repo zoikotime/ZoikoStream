@@ -58,17 +58,16 @@ const STATUS_LABEL = { live: "Live", degraded: "Live", ended: "Completed" }; // 
 // start/end, accent…). Real watch data doesn't have most of that — fill in what's real,
 // default the rest to something these components already render fine as empty.
 function watchToMockEvent(watch) {
-  const start = watch.start_time ? new Date(watch.start_time) : null;
-  const hhmm = (d) => (d ? d.toISOString().slice(11, 16) : "");
   return {
     id: watch.id,
     name: watch.title || "Untitled event",
-    startISO: watch.start_time || null, // raw, for the .ics the banner builds client-side
+    // Raw, never pre-formatted here. The banner, the About tab and the pre-event card all
+    // format it with formatEventTimes (viewerLanguage.jsx), in the viewer's own zone and
+    // labelled; it is also what the banner's client-side .ics is built from. This used to
+    // carry date/start strings sliced out of the UTC ISO value, which is how the banner came
+    // to show an unlabelled "05:30" above "11:00 AM GMT+5:30" (bug report #1).
+    startISO: watch.start_time || null,
     status: STATUS_LABEL[watch.status] || "Upcoming",
-    date: start ? start.toISOString().slice(0, 10) : "",
-    start: hhmm(start),
-    end: "",
-    timezone: "UTC",
     host: watch.host_name || watch.organization_name || "Host",
     speakers: [],
     category: watch.category || null,
@@ -1271,7 +1270,9 @@ function EventWatchPage() {
             {/* The count is presence from the live socket; until that socket is open and its
                 snapshot has arrived it is unknown, not zero — shown as "—" rather than a 0
                 that reads as an empty room. */}
-            <EventInfo event={event} endISO={event.endISO}
+            {/* preLive: the same pre-event state that shows the "hasn't started yet" card,
+                so the countdown reads "Event starts in" exactly while that card is up. */}
+            <EventInfo event={event} endISO={event.endISO} preLive={preEvent}
               viewers={live ? (liveOpen && panel.you ? viewers : "—") : null} />
           </div>
         </div>

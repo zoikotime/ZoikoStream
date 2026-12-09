@@ -49,6 +49,56 @@ export function isTrialing(status) {
   return ["trialing", "trial"].includes(String(status ?? "").trim().toLowerCase());
 }
 
+/** What the Current plan card may say about the next billing date: `{ state, date }`.
+ *
+ *  THE BUG THIS CLOSES (#11): the card printed "Renews on {current_period_end}" for every
+ *  non-trial status. That column is Stripe's period boundary, and it moves only when the
+ *  renewal webhook is applied. When that webhook was missed, an active monthly plan read
+ *  "Renews on Nov 14, 2026" on Dec 5, and past_due and canceled plans read "Renews on" too.
+ *
+ *  The backend now judges this itself, with its own clock (services/org.subscription_renewal),
+ *  and sends `entitlements.renewal`. That answer is used whenever it is present. The branch
+ *  below it only covers an older backend that does not send it, and it follows the SAME
+ *  rules. Neither ever computes a date. A boundary that has passed is shown as when the
+ *  period ended, never as an upcoming renewal. A missing date says the date is unavailable.
+ *  Only the provider can move a status to Past Due or Canceled, so the status is never
+ *  changed here either.
+ *
+ *  States: renews, renewal_pending, unknown, past_due, canceled, expired, suspended,
+ *  trial_ends, trial_ended, trial, pending_activation, none.
+ */
+export function renewalStatus(ent, now = new Date()) {
+  const fromServer = ent?.renewal;
+  if (fromServer && typeof fromServer.state === "string") {
+    return { state: fromServer.state, date: fromServer.date ?? null };
+  }
+  const status = String(ent?.status ?? "").trim().toLowerCase();
+  if (!status || status === "trial_eligible") return { state: "none", date: null };
+  const ahead = (iso) => {
+    const t = Date.parse(iso);
+    return Number.isNaN(t) ? null : t > now.getTime();
+  };
+  if (isTrialing(status)) {
+    if (!ent.trial_ends_at) return { state: "trial", date: null };
+    const upcoming = ahead(ent.trial_ends_at);
+    if (upcoming === null) return { state: "trial", date: null };
+    return { state: upcoming ? "trial_ends" : "trial_ended", date: ent.trial_ends_at };
+  }
+  if (status === "active" || status === "plan_change_scheduled") {
+    const upcoming = ent.current_period_end ? ahead(ent.current_period_end) : null;
+    if (upcoming === null) return { state: "unknown", date: null };
+    return { state: upcoming ? "renews" : "renewal_pending", date: ent.current_period_end };
+  }
+  if (status === "past_due") return { state: "past_due", date: null };
+  if (["canceled", "cancelled", "closed"].includes(status)) return { state: "canceled", date: null };
+  if (status === "trial_expired") return { state: "expired", date: ent.trial_ends_at ?? null };
+  if (status === "suspended") return { state: "suspended", date: null };
+  if (status === "conversion_pending" || status === "pending_activation") {
+    return { state: "pending_activation", date: null };
+  }
+  return { state: "unknown", date: null };
+}
+
 /** Can this page place `slug` in the Developer → Business → Enterprise hierarchy?
  *
  *  THE ONE PREDICATE, because two spellings of it had drifted apart. `planCta` stops offering

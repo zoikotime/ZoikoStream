@@ -57,6 +57,7 @@ from ..models import (
     WebhookDelivery,
     WebhookEndpoint,
 )
+from ..crud.event import reporting_window_clause
 from ..models.event import ON_AIR_STATUSES
 from . import admin as admin_svc
 from . import ops as ops_svc
@@ -89,6 +90,18 @@ CREDENTIAL_WARN_DAYS = 14
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def reporting_window(range_key: str) -> tuple[datetime, datetime]:
+    """(since, until) for a historical "Last N" report: N back from now, ENDING now.
+
+    The Audience page's KPI row, attendance, insights and events table all take their window
+    from here and select their events with crud.event.reporting_window_clause, so they agree
+    on one set of events and none of them reports a future-scheduled event as history (bug
+    report #7). An unknown key is the 30-day window, as ANALYTICS_RANGES' callers always did.
+    """
+    until = _now()
+    return until - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"]), until
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -701,6 +714,67 @@ def effective_concurrent_streams_quota(db: Session, org_id) -> dict:
     return _effective_quota(db, org_id, "concurrent_streams")
 
 
+# Subscription states whose period boundary is a renewal: Stripe will try to renew at
+# `current_period_end`. A scheduled plan change renews at its boundary too, onto the new plan.
+_RENEWING_STATES = {"active", "plan_change_scheduled"}
+
+
+def subscription_renewal(sub: Subscription | None, now: datetime) -> dict:
+    """What the Billing card may say about this subscription's next billing date (bug #11).
+
+    `{"state": ..., "date": ...}`. Every date is one recorded on the row. Nothing is computed
+    or extrapolated, and no status is changed here: Past Due and Canceled come only from the
+    provider, through apply_subscription_provider_event.
+
+    THE BUG: the card printed `current_period_end` under "Renews on" for every non-trial
+    status. That column is Stripe's period boundary. It moves only when the renewal webhook is
+    applied, so a missed delivery left an active plan reading "Renews on Nov 14, 2026" on
+    Dec 5. Past-due and cancelled plans read "Renews on" as well.
+
+        renews              renewing state, boundary still ahead       date = the boundary
+        renewal_pending     renewing state, boundary passed, no        date = when the
+                            renewal recorded since                     period ENDED
+        unknown             renewing state with no boundary on record, or a state this
+                            code does not know
+        past_due            the provider reported a failed renewal payment; no date promised
+        canceled            date = cancelled_at, when recorded
+        expired             a trial that lapsed; date = trial_ends_at
+        suspended           no date
+        trial_ends / trial_ended / trial      a trial ENDS rather than renews; its end date
+                            is never borrowed from the period end
+        pending_activation  checkout completed, activation not yet confirmed; no date
+        none                no subscription, or one never started
+
+    A boundary equal to `now` has passed: it is not upcoming.
+    """
+    if sub is None:
+        return {"state": "none", "date": None}
+    status = normalize_subscription_state(sub.status)
+    if status in _RENEWING_STATES:
+        end = _aware(sub.current_period_end)
+        if end is None:
+            return {"state": "unknown", "date": None}
+        return {"state": "renews" if end > now else "renewal_pending", "date": end}
+    if status == "trialing":
+        end = _aware(sub.trial_ends_at)
+        if end is None:
+            return {"state": "trial", "date": None}
+        return {"state": "trial_ends" if end > now else "trial_ended", "date": end}
+    if status == "past_due":
+        return {"state": "past_due", "date": None}
+    if status in ("canceled", "closed"):
+        return {"state": "canceled", "date": _aware(sub.cancelled_at)}
+    if status == "trial_expired":
+        return {"state": "expired", "date": _aware(sub.trial_ends_at)}
+    if status == "suspended":
+        return {"state": "suspended", "date": None}
+    if status in ("conversion_pending", "pending_activation"):
+        return {"state": "pending_activation", "date": None}
+    if status == "trial_eligible":
+        return {"state": "none", "date": None}
+    return {"state": "unknown", "date": None}
+
+
 def entitlements(db: Session, org: Organization) -> dict:
     """Usage and the authoritative server-enforced quota for this organization."""
     sub, plan = _plan(db, org.id)
@@ -801,6 +875,12 @@ def entitlements(db: Session, org: Organization) -> dict:
         "subscription_status": provider_sub.status if provider_sub is not None else None,
         "trial_ends_at": _aware(sub.trial_ends_at) if sub else None,
         "current_period_end": _aware(sub.current_period_end) if sub else None,
+        # What the Billing card says about the next billing date (bug #11). It is judged here,
+        # by the server's clock, so a period end that has already passed is never presented as
+        # an upcoming renewal. It describes the organization's CURRENT row whatever its state.
+        # That is the entitled row whenever one exists (same selection as `_plan`), so a
+        # cancelled or expired tenant is told why it has no plan, not left with a bare "No plan".
+        "renewal": subscription_renewal(provider_sub, _now()),
         "items": items,
         "highest_percent": highest,
         # Delivery volume is a lifetime counter on the org row; there is no metering
@@ -863,15 +943,24 @@ def analytics(db: Session, org: Organization, range_key: str = "30d") -> dict:
     them historically, so a cross-event breakdown would have to be invented. Honest None
     + note, same convention as GeoIP elsewhere in this stack.
     """
-    since = _now() - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"])
+    # The window is [since, until] and `until` is now: "Last 30 days" is history. Read once,
+    # so the query bound and the chart's timeline below end at the same instant.
+    until = _now()
+    since = until - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"])
 
     events = db.scalars(
         select(Event).where(
             Event.org_id == org.id,
             Event.deleted_at.is_(None),
             or_(
-                Event.start_time >= since,
-                Event.end_time >= since,
+                # A scheduled event belongs to the window once it has STARTED. These two
+                # clauses used to have no upper bound, so an event scheduled weeks ahead
+                # (start and end both >= since) was reported, charted and exported as part of
+                # "Last 30 days" (bug report #6). An event with no start keeps its old rule.
+                and_(Event.start_time >= since, Event.start_time <= until),
+                and_(Event.end_time >= since,
+                     or_(Event.start_time.is_(None), Event.start_time <= until)),
+                # On air right now, whatever its schedule says (a host who went live early).
                 Event.status.in_(("live", "degraded")),
                 and_(Event.start_time.is_(None), Event.created_at >= since),
                 Event.id.in_(select(BroadcastSession.event_id).where(BroadcastSession.started_at >= since)),
@@ -931,13 +1020,19 @@ def analytics(db: Session, org: Organization, range_key: str = "30d") -> dict:
     from . import bus
     from .viewing_sessions import combine as combine_sessions
     from .viewing_sessions import summarize_sessions
-    from .watch_time import build_event_analytics_aggregate, pick_event_summary
+    from .watch_time import build_event_analytics_aggregate, pick_event_summary, went_on_air
 
     per_event: dict = {}
     session_metrics_by_event: dict = {}
     for e in events:
         b_sessions = sessions_by_event.get(e.id, [])
         snaps = snapshots_by_event.get(e.id, [])
+        # Bug #15: a viewer waiting on the pre-show screen is in every record below (the
+        # ledger, the sampler's snapshots and preview peak, the summary the room finalizes on
+        # close), and an event that never went live was reporting that wait as watch time and
+        # an attendee. Nothing was on air, so there is no stream audience to report - the
+        # rule audience.record_leave applies.
+        on_air = went_on_air(b_sessions)
 
         # The most complete finalized summary across this event's sessions — see
         # watch_time.pick_event_summary for why "the first row carrying one" was wrong.
@@ -980,6 +1075,7 @@ def analytics(db: Session, org: Organization, range_key: str = "30d") -> dict:
             question_count=question_count,
             reaction_count=reaction_count,
             poll_votes=pv,
+            on_air=on_air,
         )
         per_event[e.id] = agg
 
@@ -1001,7 +1097,7 @@ def analytics(db: Session, org: Organization, range_key: str = "30d") -> dict:
     from .event_comms import event_zone
     zone, _zone_name = event_zone(None, org)
 
-    bucket_order = _bucket_timeline(since, _now(), range_key, zone)
+    bucket_order = _bucket_timeline(since, until, range_key, zone)
     buckets: dict[str, dict] = {l: {"viewers": 0, "watch_hours": 0.0} for l in bucket_order}
     for e in events:
         info = per_event[e.id]
@@ -1113,21 +1209,19 @@ def audience_summary(db: Session, org: Organization, range_key: str = "30d") -> 
 
     at_capacity counts only events that HAVE a limit. An uncapped event can never be at
     capacity, so including it would be arithmetic on a number that does not exist.
+
+    "In the window" is reporting_window_clause over reporting_window(): the window ends NOW,
+    so a future-scheduled event and its early registrations are not counted (bug report #7).
+    Registrations are counted by their event's occurrence, not by when someone signed up.
     """
-    since = _now() - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"])
+    since, until = reporting_window(range_key)
 
     scoped = (
         select(Event.id, Event.registration_required, Event.registration_limit)
         .where(
             Event.org_id == org.id,
             Event.deleted_at.is_(None),
-            or_(
-                Event.start_time >= since,
-                Event.end_time >= since,
-                Event.status.in_(("live", "degraded")),
-                and_(Event.start_time.is_(None), Event.created_at >= since),
-                Event.id.in_(select(BroadcastSession.event_id).where(BroadcastSession.started_at >= since)),
-            ),
+            reporting_window_clause(since, until),
         )
     ).subquery()
 
@@ -1175,36 +1269,44 @@ def audience_attendance(db: Session, org: Organization, range_key: str = "30d") 
     page (routers/events.py::watch_event) — a public or registration-required-public
     viewer never claims anything, so there is no "registered but didn't show" signal for
     them at all. `show_rate_basis` says so explicitly rather than implying an org-wide rate.
+
+    Same event window as audience_summary (bug report #7): an invitee who opens a future
+    private event's link early sets claimed_at before the event exists as history, so that
+    claim is not a show and does not make anyone a returning viewer.
     """
-    since = _now() - ANALYTICS_RANGES.get(range_key, ANALYTICS_RANGES["30d"])
+    since, until = reporting_window(range_key)
     event_ids = list(db.scalars(
         select(Event.id).where(
             Event.org_id == org.id,
             Event.deleted_at.is_(None),
-            or_(
-                Event.start_time >= since,
-                Event.end_time >= since,
-                Event.status.in_(("live", "degraded")),
-                and_(Event.start_time.is_(None), Event.created_at >= since),
-                Event.id.in_(select(BroadcastSession.event_id).where(BroadcastSession.started_at >= since)),
-            ),
+            reporting_window_clause(since, until),
         )
     ).all())
 
     claimed_by_email: dict[str, int] = {}
     private_registered = private_claimed = 0
     if event_ids:
+        # Bug #15: a claim is the invitee opening the watch page, which for an event that
+        # never went live was a visit to the pre-show screen - not attendance, the same as a
+        # pre-show visit is not watch time in analytics(). started_at is set only at go-live.
+        on_air_events = set(db.scalars(
+            select(BroadcastSession.event_id).where(
+                BroadcastSession.event_id.in_(event_ids),
+                BroadcastSession.started_at.is_not(None),
+            )
+        ).all())
         rows = db.execute(
-            select(EventRegistration.email, EventRegistration.claimed_at, Event.visibility)
+            select(EventRegistration.email, EventRegistration.claimed_at, Event.visibility,
+                   EventRegistration.event_id)
             .join(Event, Event.id == EventRegistration.event_id)
             .where(EventRegistration.event_id.in_(event_ids))
         ).all()
-        for email, claimed_at, visibility in rows:
+        for email, claimed_at, visibility, event_id in rows:
             if visibility == "private":
                 private_registered += 1
                 if claimed_at is not None:
                     private_claimed += 1
-            if claimed_at is not None:
+            if claimed_at is not None and event_id in on_air_events:
                 claimed_by_email[email] = claimed_by_email.get(email, 0) + 1
 
     # Reuse, don't re-derive: analytics()'s summary is the same real peak-concurrency figure
@@ -1227,12 +1329,14 @@ def audience_attendance(db: Session, org: Organization, range_key: str = "30d") 
     # measured, which is a different fact from "measured, and the answer was zero". A derived
     # average inherits that: unavailable stays unavailable rather than becoming 0.0, and
     # `None * 60` (a TypeError sitting directly behind the KeyError above) can no longer run.
-    # A measured 0.0 still divides normally and reports 0.0.
-    avg_watch_minutes = (
-        round((watch_hours * 60) / attendees_estimated, 1)
-        if watch_hours is not None and attendees_estimated
-        else None
-    )
+    # A measured 0.0 still divides normally and reports 0.0 - and reports 0.0 with nobody to
+    # divide by too (bug #15: telemetry recorded, nobody watched on air), rather than None.
+    if watch_hours is None:
+        avg_watch_minutes = None
+    elif attendees_estimated:
+        avg_watch_minutes = round((watch_hours * 60) / attendees_estimated, 1)
+    else:
+        avg_watch_minutes = 0.0 if watch_hours == 0 else None
     show_rate = round(100 * private_claimed / private_registered) if private_registered else None
 
     return {

@@ -1,7 +1,7 @@
 import hashlib
 import logging
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -790,10 +790,11 @@ def forgot_password(data: ForgotPasswordIn, background: BackgroundTasks,
     if user is None:
         return resp
 
-    recovery, code, _is_new = recovery_crud.start_recovery(db, user)
+    recovery, code, _is_new, code_expires_at = recovery_crud.start_recovery(db, user)
     started = _utc_stamp(recovery.started_at)
-    expires = _utc_stamp(datetime.now(timezone.utc)
-                         + timedelta(minutes=recovery_crud.RECOVERY_TTL_MINUTES))
+    # The stored challenge's own deadline — the one verify_code/consume_code enforce — not a
+    # second now()+TTL computed here, which could state a later minute than the real one.
+    expires = _utc_stamp(code_expires_at)
 
     # Two distinct messages, per the canonical variants: "recovery started" is the
     # notice-of-record, "additional verification" carries the code. The first is claimed
@@ -803,7 +804,8 @@ def forgot_password(data: ForgotPasswordIn, background: BackgroundTasks,
                      started_at=started, security_reference=str(recovery.id)[:8])
     for address in recovery_crud.recovery_recipients(user):
         background.add_task(email_mod.send_recovery_verification_email, address,
-                            code=code, expires_at=expires)
+                            code=code, expires_at=expires,
+                            expires_in_minutes=recovery_crud.RECOVERY_TTL_MINUTES)
     return resp
 
 
@@ -923,16 +925,16 @@ def set_recovery_contact(data: ChangeRecoveryContactIn, background: BackgroundTa
     if new_address == user.email.lower():
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             "Use an address different from your sign-in email.")
-    raw = recovery_crud.start_recovery_contact_change(db, user, new_address)
+    raw, link_expires_at = recovery_crud.start_recovery_contact_change(db, user, new_address)
     try:
         url = email_mod.recovery_contact_url(raw)
     except UnsafeLinkError:
         log.exception("Recovery-contact confirmation not sent: APP_URL unsafe")
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
                             "Recovery contact is not configured correctly. Contact support.")
-    expires = _utc_stamp(datetime.now(timezone.utc) + timedelta(minutes=60))
     background.add_task(email_mod.send_recovery_contact_verification_email,
-                        new_address, confirm_url=url, expires_at=expires)
+                        new_address, confirm_url=url, expires_at=_utc_stamp(link_expires_at),
+                        expires_in_minutes=recovery_crud.RECOVERY_CONTACT_TTL_MINUTES)
     return {"message": "Confirm the new address from the email we just sent to it.",
             "pending": recovery_crud.mask_destination(new_address)}
 

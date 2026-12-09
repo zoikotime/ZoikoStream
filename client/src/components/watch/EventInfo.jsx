@@ -13,8 +13,8 @@ import { cx, ACCENT } from "../../ui/tokens";
 import Card from "../../ui/Card";
 import StatsCard from "../../ui/StatsCard";
 import EventCountdown from "./EventCountdown";
-import { fmtDate } from "../../data/events";
 import { speakerProfiles, initials } from "../../data/watch";
+import { formatEventTimes, useViewerLanguage } from "../../pages/watch/viewerLanguage";
 
 const TAB_BTN =
   "relative -mb-px shrink-0 border-b-2 px-1 pb-3 text-sm font-semibold transition duration-150 motion-reduce:transition-none";
@@ -50,7 +50,13 @@ function SpeakerCard({ name, role }) {
   );
 }
 
-export default function EventInfo({ event, endISO, viewers }) {
+// `preLive` is the page's own pre-event state (EventWatch's `preEvent`): the countdown counts
+// to the start while it holds and to the end once the event is on air.
+export default function EventInfo({ event, endISO, viewers, preLive = false }) {
+  const { lang } = useViewerLanguage();
+  // Same formatter, same zone as the banner and the pre-event card (see formatEventTimes).
+  const when = formatEventTimes(event.startISO, lang);
+  const countdownISO = preLive ? event.startISO : endISO;
   const speakers = event.speakers || [];
   const resources = Array.isArray(event.resources) ? event.resources : [];
   const tabs = [
@@ -66,9 +72,9 @@ export default function EventInfo({ event, endISO, viewers }) {
 
   return (
     <div className="space-y-4">
-      {(endISO || viewers != null) && (
+      {(countdownISO || viewers != null) && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <EventCountdown endISO={endISO} />
+          <EventCountdown startISO={event.startISO} endISO={endISO} preLive={preLive} />
           {viewers != null && (
             <StatsCard title="Total viewers" value={viewers} icon={FiUsers} accent="violet" live liveLabel="Watching now" />
           )}
@@ -107,14 +113,8 @@ export default function EventInfo({ event, endISO, viewers }) {
                 {event.description || "The host hasn't added a description for this event yet."}
               </p>
               <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {event.date && <Meta icon={FiCalendar} label="Date" value={fmtDate(event.date)} />}
-                {event.start && (
-                  <Meta
-                    icon={FiClock}
-                    label="Time"
-                    value={`${event.start}${event.end ? `–${event.end}` : ""} (${event.timezone})`}
-                  />
-                )}
+                {when && <Meta icon={FiCalendar} label="Date" value={when.date} />}
+                {when && <Meta icon={FiClock} label="Time" value={when.time} />}
                 {event.category && <Meta icon={FiGrid} label="Category" value={event.category} />}
               </div>
             </>

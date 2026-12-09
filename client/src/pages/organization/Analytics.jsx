@@ -694,14 +694,20 @@ export default function OrganizationAnalytics() {
     let total = 0;
     let viewers = 0;
     let events = 0;
+    let measuredZero = false;
     for (const r of reports) {
       if (r.total_watch_seconds > 0 && r.average_watch_seconds > 0) {
         total += r.total_watch_seconds;
         viewers += r.total_watch_seconds / r.average_watch_seconds;
         events += 1;
+      } else if (r.total_watch_seconds === 0) {
+        measuredZero = true;
       }
     }
-    return viewers > 0 ? { seconds: total / viewers, events } : null;
+    if (viewers > 0) return { seconds: total / viewers, events };
+    // Telemetry was recorded and nobody watched on air (bug #15: a pre-show visit is not
+    // watch time): a measured 0m 00s, not the "—" of a window with no telemetry at all.
+    return measuredZero ? { seconds: 0, events: 0 } : null;
   }, [reports]);
   const coverage = useMemo(() => {
     const c = {};
@@ -868,7 +874,13 @@ export default function OrganizationAnalytics() {
               tone="violet"
               label="Avg watch time"
               value={avgWatch ? fmtAvgWatch(avgWatch.seconds) : null}
-              caption={avgWatch ? `Per viewer, weighted across ${avgWatch.events} event${avgWatch.events === 1 ? "" : "s"}` : "No watch-time telemetry in this window"}
+              caption={
+                !avgWatch
+                  ? "No watch-time telemetry in this window"
+                  : avgWatch.events
+                    ? `Per viewer, weighted across ${avgWatch.events} event${avgWatch.events === 1 ? "" : "s"}`
+                    : "Telemetry recorded; nobody watched"
+              }
             />
             <KpiTile
               icon={FiCheck}

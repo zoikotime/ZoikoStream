@@ -1,8 +1,16 @@
 // client/src/components/watch/EventCountdown.jsx
-// "Event ends in HH:MM:SS" stat card for the Viewer Portal. Renders nothing if the event
-// carries no end_time (GET /events/{id}/watch's `end_time`, added alongside `category`
-// and `raise_hand_enabled`) or if that time has already passed — same "don't render what
-// has no data" convention EventInfo.jsx's Agenda/Resources tabs already follow.
+// "Event starts in / Event ends in HH:MM:SS" stat card for the Viewer Portal.
+//
+// `preLive` is the page's pre-event state (EventWatch's `preEvent`): while it holds the card
+// counts down to start_time as "Event starts in", and once the event is on air it counts to
+// end_time as "Event ends in". It used to count to end_time regardless, so a scheduled event
+// weeks away read "Event ends in 602 hrs" (bug report #2).
+//
+// Renders nothing if the time it would count to is missing or has already passed — same
+// "don't render what has no data" convention EventInfo.jsx's Agenda/Resources tabs follow.
+// That includes a host running late (pre-live, start_time behind us): the card never falls
+// back to "ends in" for a broadcast that has not begun, and the pre-event card already says
+// the event will start by itself.
 import { useState } from "react";
 import { FiClock } from "react-icons/fi";
 import useInterval from "../../hooks/useInterval";
@@ -28,19 +36,20 @@ function Segment({ value, label }) {
   );
 }
 
-export default function EventCountdown({ endISO, className = "" }) {
-  const endMs = endISO ? new Date(endISO).getTime() : null;
+export default function EventCountdown({ startISO, endISO, preLive = false, className = "" }) {
+  const targetISO = preLive ? startISO : endISO;
+  const targetMs = targetISO ? new Date(targetISO).getTime() : null;
   const [now, setNow] = useState(() => Date.now());
-  useInterval(() => setNow(Date.now()), 1000, Boolean(endMs));
+  useInterval(() => setNow(Date.now()), 1000, Boolean(targetMs));
 
-  if (!endMs || endMs <= now) return null;
+  if (!targetMs || targetMs <= now) return null;
 
-  const { hrs, mins, secs } = splitRemaining(endMs - now);
+  const { hrs, mins, secs } = splitRemaining(targetMs - now);
 
   return (
     <Card className={className}>
       <div className="flex items-center gap-2 text-sm font-medium text-slate-500 dark:text-slate-400">
-        <FiClock aria-hidden /> Event ends in
+        <FiClock aria-hidden /> {preLive ? "Event starts in" : "Event ends in"}
       </div>
       <div className="mt-3 flex items-center justify-center gap-4">
         <Segment value={hrs} label="Hrs" />

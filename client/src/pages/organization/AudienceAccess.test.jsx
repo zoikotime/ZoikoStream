@@ -287,11 +287,11 @@ describe("per-event figures", () => {
 // ── range, search, pagination ──────────────────────────────────────────────────────────
 
 describe("the date range is real", () => {
-  it("sends the range to the summary and a matching window to the events list", async () => {
+  it("sends the SAME range key to the summary and the events list", async () => {
     renderPage();
     await accessTable().findByText("Full House");
     expect(summaryParams().range).toBe("30d");
-    expect(listParams().date_from).toBeTruthy();
+    expect(listParams().range).toBe("30d");
   });
 
   it.each(["7 days", "90 days"])("refetches everything when %s is chosen", async (label) => {
@@ -304,18 +304,35 @@ describe("the date range is real", () => {
     const key = label === "7 days" ? "7d" : "90d";
     await waitFor(() => expect(summaryParams().range).toBe(key));
     // The table window moves with it — the buttons are not decoration over a fixed list.
-    await waitFor(() => expect(listParams().date_from).toBeTruthy());
+    await waitFor(() => expect(listParams().range).toBe(key));
   });
 
-  it("moves the window: a longer range asks for an earlier date_from", async () => {
+  // Bug report #7: the table used to send a browser-computed `date_from` and nothing else,
+  // so the window had no end and every future-scheduled event stayed in "Last 30 days" (and in
+  // audience-access.csv, which is built from the same rows). The window is now decided by the
+  // server from the range key, ending now, exactly as the KPI row, attendance and insights are.
+  it("never sends an open-ended date_from window to the events list", async () => {
     const u = userEvent.setup();
     renderPage();
     await accessTable().findByText("Full House");
-    const thirty = new Date(listParams().date_from).getTime();
+    expect(listParams().date_from).toBeUndefined();
+    expect(listParams().date_to).toBeUndefined();
 
     await u.click(screen.getByRole("button", { name: "90 days" }));
-    await waitFor(() => expect(summaryParams().range).toBe("90d"));
-    expect(new Date(listParams().date_from).getTime()).toBeLessThan(thirty);
+    await waitFor(() => expect(listParams().range).toBe("90d"));
+    expect(listParams().date_from).toBeUndefined();
+  });
+
+  it("asks for the summary, attendance, insights and table over one window", async () => {
+    const u = userEvent.setup();
+    renderPage();
+    await accessTable().findByText("Full House");
+    await u.click(screen.getByRole("button", { name: "7 days" }));
+    await waitFor(() => expect(listParams().range).toBe("7d"));
+    await waitFor(() => expect(insightsParams().range).toBe("7d"));
+    expect(summaryParams().range).toBe("7d");
+    const attendance = vi.mocked(api.get).mock.calls.filter(([u]) => u === "/organization/audience-attendance");
+    expect(attendance[attendance.length - 1][1].params.range).toBe("7d");
   });
 });
 

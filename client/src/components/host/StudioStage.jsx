@@ -175,7 +175,15 @@ export default function StudioStage({
           // `fixed` in the expanded branch does not work: Tailwind emits `.relative` AFTER
           // `.fixed` in its stylesheet, so `relative` wins regardless of attribute order and
           // the "fullscreen" view stays boxed inside the main column.
-          "overflow-hidden",
+          // Bug #18, below lg only: the panel is a flex column holding the status row, the
+          // centre message and the publish status in flow, one band each. A phone's 16:9
+          // panel (~180-230px) is shorter than those three, and as layers each positioned over
+          // the whole panel they were painted over one another. overflow-clip, not -hidden,
+          // below lg: it clips the same way, but a box that clips without being a scroll
+          // container keeps aspect-ratio's automatic minimum, so the panel stays 16:9 and
+          // grows only when its bands need more. From lg up nothing changes: the panel is
+          // wide, so the corner chips and the centred message sit side by side.
+          "overflow-hidden max-lg:flex max-lg:flex-col max-lg:overflow-clip",
           STUDIO.stage,
           expanded
             // Fullscreen: same node, viewport-anchored via inset-0 (not w-screen/h-screen —
@@ -237,9 +245,9 @@ export default function StudioStage({
         {countdownUntil && <Countdown until={countdownUntil} onDone={onCountdownDone} />}
 
         {/* ── top overlay ─────────────────────────────────────────────────────── */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-[2]">
-          <div className={cx("h-20", STUDIO.scrimTop)} />
-          <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3">
+        <div data-testid="stage-overlay-top" className="pointer-events-none absolute inset-x-0 top-0 z-[2] max-lg:relative max-lg:shrink-0">
+          <div className={cx("h-20 max-lg:absolute max-lg:inset-x-0 max-lg:top-0", STUDIO.scrimTop)} />
+          <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 max-lg:relative">
             <span
               className={cx(
                 "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold uppercase leading-none tracking-wide",
@@ -308,7 +316,7 @@ export default function StudioStage({
         {/* Never shown while screen share has a real video on screen above.
             pointer-events-none so this full-bleed layer can't swallow interaction with the
             video beneath it once the preview is running; the CTA re-enables its own. */}
-        <div className="pointer-events-none absolute inset-0 z-[2] grid place-items-center p-6 text-center">
+        <div data-testid="stage-overlay-centre" className="pointer-events-none absolute inset-0 z-[2] grid place-items-center p-6 text-center max-lg:relative max-lg:flex-auto max-lg:py-2">
           {screenShare ? null : mediaError ? (
             <div className="flex max-w-sm flex-col items-center gap-2.5">
               <span className="grid h-12 w-12 place-items-center rounded-full bg-rose-500/10 ring-1 ring-rose-500/30">
@@ -427,9 +435,9 @@ export default function StudioStage({
         </div>
 
         {/* ── bottom overlay: measured capture + publish honesty banner ───────── */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[2]">
-          <div className={cx("h-24", STUDIO.scrimBottom)} />
-          <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 p-3">
+        <div data-testid="stage-overlay-bottom" className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] max-lg:relative max-lg:shrink-0">
+          <div className={cx("h-24 max-lg:absolute max-lg:inset-x-0 max-lg:bottom-0", STUDIO.scrimBottom)} />
+          <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 p-3 max-lg:relative">
             <div className="flex min-w-0 flex-col items-start gap-1.5">
               {actual?.width && (
                 <span className={STUDIO.chip} title="Measured from the live MediaStreamTrack">

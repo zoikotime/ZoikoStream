@@ -503,17 +503,32 @@ def send_security_setting_changed_email(to, *, change_description, changed_at,
     )
 
 
-def send_recovery_contact_verification_email(to, *, confirm_url, expires_at):
+def expiry_minutes_label(minutes: int) -> str:
+    """'15 minutes', '1 minute' — how long a recovery code or link stays valid.
+
+    Recovery mail states this lifetime rather than leaving the reader to work it out from a
+    UTC timestamp (bug report #4: "difficult for users to tell when their reset link
+    expires"). The exact UTC deadline is still shown beside it: security mail is
+    audit-sensitive, and the server cannot know the reader's zone to localize it."""
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def send_recovery_contact_verification_email(to, *, confirm_url, expires_at, expires_in_minutes):
     """Sent TO the nominated address to prove control before it is honoured.
 
     Not itself an approved IDN template -- it is the verification step that makes the
     IDN-006 "recovery method changed" notice truthful. Without it, "set recovery email"
     would be an account-takeover primitive.
+
+    `expires_at` is the challenge's own deadline as a UTC stamp; `expires_in_minutes` is the
+    lifetime it was minted with (recovery.RECOVERY_CONTACT_TTL_MINUTES).
     """
+    lifetime = expiry_minutes_label(expires_in_minutes)
     headline = "Confirm this recovery address."
     body = ("This address was nominated as a recovery destination for a Zoiko Stream "
-            "account. It will only be used for recovery once you confirm it below.")
-    rows = [("Expires at", expires_at)]
+            "account. It will only be used for recovery once you confirm it below. "
+            f"This link expires in {lifetime}.")
+    rows = [("Expires in", lifetime), ("Expires at", expires_at)]
     note = "If you did not expect this, you can safely ignore this email."
     return _send(
         to,
@@ -570,17 +585,23 @@ def send_recovery_started_email(to, *, started_at, security_reference):
     )
 
 
-def send_recovery_verification_email(to, *, code, expires_at):
+def send_recovery_verification_email(to, *, code, expires_at, expires_in_minutes):
     """The 'Additional verification' variant. Carries the one-time code itself.
 
     The code is the ONLY sensitive value any of these templates renders, and it is a
     short-lived single-use value the recipient must have. Identity documents are never
     requested by email -- the baseline forbids it and nothing here asks for them.
+
+    `expires_at` is the stored challenge's own deadline as a UTC stamp; `expires_in_minutes`
+    is the lifetime it was minted with (recovery.RECOVERY_TTL_MINUTES). The email states
+    both, so the reader knows how long they have without converting from UTC.
     """
+    lifetime = expiry_minutes_label(expires_in_minutes)
     headline = "Action required to recover your account."
     body = ("Use the verification code below to continue recovering your Zoiko Stream "
-            "account. We will never ask for identity documents by email.")
-    rows = [("Verification code", code), ("Expires at", expires_at)]
+            f"account. This code expires in {lifetime}. We will never ask for identity "
+            "documents by email.")
+    rows = [("Verification code", code), ("Expires in", lifetime), ("Expires at", expires_at)]
     url = security_url()
     return _send(
         to,
@@ -3154,10 +3175,33 @@ def send_membership_removed_email(to, *, org_name, effective_at, is_affected_mem
     )
 
 
-def _event_created_html(organizer: str, title: str, start: datetime | None, status: str) -> str:
+def _event_when(starts: str | None, zone: str | None) -> tuple[str, str]:
+    """The start line and an "Event timezone" row for the two legacy event emails below.
+
+    Both take TEXT already rendered in the event's own timezone by
+    services/event_comms.event_timestamp / event_zone_label - the formatter every newer event
+    email uses - never a datetime. Formatting a datetime here is what printed an 11:00 IST
+    event as an unlabelled "05:30 AM" (bug report #10): this module cannot know the event's
+    zone, so it is refused rather than guessed.
+    """
+    for value in (starts, zone):
+        if value is not None and not isinstance(value, str):
+            raise TypeError("event emails take the start already rendered with "
+                            "event_comms.event_timestamp, not a datetime")
+    when = html.escape(starts) if starts else "Not scheduled"
+    zone_row = (
+        f"""
+        <tr><td style="padding:10px 0;color:#888;">Event timezone</td>
+            <td style="padding:10px 0;text-align:right;">{html.escape(zone)}</td></tr>"""
+        if zone else "")
+    return when, zone_row
+
+
+def _event_created_html(organizer: str, title: str, starts: str | None, zone: str | None,
+                        status: str) -> str:
     safe_organizer = html.escape(organizer or "there")
     safe_title = html.escape(title or "Untitled event")
-    when = start.strftime("%d %b %Y, %I:%M %p") if start else "Not scheduled"
+    when, zone_row = _event_when(starts, zone)
     return _shell(f"""
     {_header("Event created")}
     <div style="padding:24px 32px 40px;color:#333;font-size:15px;line-height:1.6;">
@@ -3165,7 +3209,7 @@ def _event_created_html(organizer: str, title: str, start: datetime | None, stat
       <p><strong>{safe_title}</strong> has been created on ZoikoStream.</p>
       <table style="width:100%;border-collapse:collapse;margin:24px 0;font-size:14px;">
         <tr><td style="padding:10px 0;color:#888;">Start time</td>
-            <td style="padding:10px 0;text-align:right;">{when}</td></tr>
+            <td style="padding:10px 0;text-align:right;">{when}</td></tr>{zone_row}
         <tr><td style="padding:10px 0;color:#888;">Status</td>
             <td style="padding:10px 0;text-align:right;">{html.escape(status.title())}</td></tr>
       </table>
@@ -3202,8 +3246,8 @@ def _assignment_html(name: str, event_title: str, role: str, org_name: str, even
     </div>""")
 
 
-def _self_host_html(name: str, event_title: str, org_name: str, start: datetime | None,
-                    event_url: str) -> str:
+def _self_host_html(name: str, event_title: str, org_name: str, starts: str | None,
+                    zone: str | None, event_url: str) -> str:
     """The creator assigned THEMSELVES as host.
 
     Deliberately not _assignment_html. That copy ("You've been assigned", "You've been added
@@ -3216,7 +3260,7 @@ def _self_host_html(name: str, event_title: str, org_name: str, start: datetime 
     safe_name = html.escape(name or "there")
     safe_title = html.escape(event_title or "an event")
     safe_org = html.escape(org_name or "your organization")
-    when = start.strftime("%d %b %Y, %I:%M %p") if start else "Not scheduled"
+    when, zone_row = _event_when(starts, zone)
     return _shell(f"""
     {_header("You're hosting this event")}
     <div style="padding:24px 32px 40px;color:#333;font-size:15px;line-height:1.6;">
@@ -3229,7 +3273,7 @@ def _self_host_html(name: str, event_title: str, org_name: str, start: datetime 
         <tr><td style="padding:10px 0;color:#888;">Organization</td>
             <td style="padding:10px 0;text-align:right;">{safe_org}</td></tr>
         <tr><td style="padding:10px 0;color:#888;">Starts</td>
-            <td style="padding:10px 0;text-align:right;">{when}</td></tr>
+            <td style="padding:10px 0;text-align:right;">{when}</td></tr>{zone_row}
       </table>
       <p>No action needed &mdash; your host access is already active. This is your
          confirmation, and a way back to the console from your inbox.</p>
@@ -3632,12 +3676,14 @@ def send_contact_confirmation_email(*, first: str, last: str, email: str, org: s
 
 
 def send_event_created_email(
-    to: str, organizer_name: str, event_title: str, start_time: datetime | None, status: str
+    to: str, organizer_name: str, event_title: str, starts: str | None, zone: str | None,
+    status: str,
 ) -> None:
+    """`starts`/`zone` are rendered in the event's timezone by the caller (event_comms)."""
     _send(
         to,
         f"Event created: {event_title}",
-        _event_created_html(organizer_name, event_title, start_time, status),
+        _event_created_html(organizer_name, event_title, starts, zone, status),
     )
 
 
@@ -3657,11 +3703,13 @@ def send_assignment_email(to: str, name: str, event_title: str, role: str, org_n
 
 
 def send_self_host_confirmation_email(to: str, name: str, event_title: str, org_name: str,
-                                      start_time: "datetime | None", event_url: str) -> bool:
+                                      starts: str | None, zone: str | None,
+                                      event_url: str) -> bool:
     """Informational only. The host assignment is live before this is sent. True only if
-    Resend accepted the message (see _send)."""
+    Resend accepted the message (see _send). `starts`/`zone` are rendered in the event's
+    timezone by the caller (event_comms)."""
     return _send(to, f"You're hosting {event_title} on ZoikoStream",
-          _self_host_html(name, event_title, org_name, start_time, event_url))
+          _self_host_html(name, event_title, org_name, starts, zone, event_url))
 
 
 def send_registration_confirmation_email(to: str, name: str, event_title: str, event_url: str) -> None:
@@ -3696,10 +3744,18 @@ if __name__ == "__main__":
                         ORG_001_CTA, "https://x/accept-invite?token=abc",
                         ORG_001_NOT_YET_MEMBER)
     assert "&lt;b&gt;Acme&lt;/b&gt;" in invite and "&lt;i&gt;Bob&lt;/i&gt;" in invite, "invite not escaped"
-    ev = _event_created_html("<i>Bob</i>", "<b>Launch</b>", None, "draft")
+    ev = _event_created_html("<i>Bob</i>", "<b>Launch</b>", None, "UTC", "draft")
     assert "&lt;b&gt;Launch&lt;/b&gt;" in ev and "&lt;i&gt;Bob&lt;/i&gt;" in ev, "event email not escaped"
     assert "Not scheduled" in ev, "missing start_time not handled"
-    assert "01 Jan 2026" in _event_created_html("Bob", "Launch", datetime(2026, 1, 1, 9, 30), "live")
+    # Rendered by the caller in the event's zone (event_comms), shown with its zone named.
+    labelled = _event_created_html("Bob", "Launch", "01 Jan 2026, 03:00 PM Asia/Kolkata",
+                                   "Asia/Kolkata (IST, UTC+05:30)", "live")
+    assert "01 Jan 2026, 03:00 PM Asia/Kolkata" in labelled and "(IST, UTC+05:30)" in labelled
+    try:
+        _event_created_html("Bob", "Launch", datetime(2026, 1, 1, 9, 30), "UTC", "live")
+        raise AssertionError("a raw datetime must be refused: the template cannot know the zone")
+    except TypeError:
+        pass
     assert "accept-invite?token=abc" in invite, "invite link missing"
     asn = _assignment_html("<i>Bob</i>", "<b>Launch</b>", "host", "<u>Acme</u>", "https://x/host/dashboard?event=1")
     assert "&lt;i&gt;Bob&lt;/i&gt;" in asn and "&lt;b&gt;Launch&lt;/b&gt;" in asn and "&lt;u&gt;Acme&lt;/u&gt;" in asn, "assignment email not escaped"

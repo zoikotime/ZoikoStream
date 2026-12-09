@@ -7,8 +7,8 @@
 import { useState } from "react";
 import { FiCalendar, FiClock, FiUsers, FiShare2, FiHeart, FiCheck, FiDownload } from "react-icons/fi";
 import { cx } from "../../ui/tokens";
-import { fmtDate } from "../../data/events";
 import { initials } from "../../data/watch";
+import { formatEventTimes, useViewerLanguage } from "../../pages/watch/viewerLanguage";
 import RocketIllustration from "./RocketIllustration";
 
 // Literal gradient per accent — Tailwind JIT can't compile interpolated names. These stay
@@ -66,6 +66,10 @@ function downloadIcs(event) {
 
 export default function WatchHeader({ event, viewers }) {
   const live = event.status === "Live";
+  // The start in the viewer's own zone, labelled: the same formatter as the pre-event card
+  // and the About tab, so the three always show one time (see formatEventTimes).
+  const { lang } = useViewerLanguage();
+  const when = formatEventTimes(event.startISO, lang);
   const [copied, setCopied] = useState(false);
   const [following, setFollowing] = useState(() => localStorage.getItem(`zk_follow_${event.id}`) === "1");
 
@@ -92,7 +96,7 @@ export default function WatchHeader({ event, viewers }) {
   };
 
   return (
-    <div className={cx("relative overflow-hidden bg-gradient-to-br", BANNER[event.accent] || BANNER.emerald)}>
+    <div data-testid="watch-hero" className={cx("relative overflow-hidden bg-gradient-to-br", BANNER[event.accent] || BANNER.emerald)}>
       {/* Ambient light + a soft brand glow. Both are pointer-events-none decoration. */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(255,255,255,0.18),transparent_55%)]" />
       <div className="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-fuchsia-500/25 blur-3xl" />
@@ -161,13 +165,13 @@ export default function WatchHeader({ event, viewers }) {
             <span className="truncate font-semibold text-white">{event.host}</span>
             <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white/90 backdrop-blur">Host</span>
           </span>
-          {event.date && (
-            <span className="inline-flex items-center gap-2"><FiCalendar aria-hidden /> {fmtDate(event.date)}</span>
-          )}
-          {event.start && (
-            <span className="inline-flex items-center gap-2">
-              <FiClock aria-hidden /> {event.start}{event.end && `–${event.end}`}
-            </span>
+          {when && (
+            <>
+              <span className="inline-flex items-center gap-2"><FiCalendar aria-hidden /> {when.date}</span>
+              <span className="inline-flex items-center gap-2">
+                <FiClock aria-hidden /> <time dateTime={event.startISO}>{when.time}</time>
+              </span>
+            </>
           )}
         </div>
       </div>

@@ -840,7 +840,19 @@ export default function VideoPlayer({ event, viewers, watch, onStage = false,
           arrives, so "live but nobody's camera is on yet" reads honestly instead of a
           blank black rectangle. */}
       {showPlaceholder && (
-        <div className="absolute inset-0 grid place-items-center px-4 text-center">
+        <div
+          data-testid="player-placeholder"
+          className={cx(
+            "absolute inset-0 grid place-items-center px-4 text-center",
+            // Bug #18: below sm the control bar is always on screen (there is no hover to
+            // reveal it) and the status bar sits along the top, and a phone's 16:9 player is
+            // only ~160-200px tall. Centred across the whole player, the host and the
+            // broadcast status line ran under both. Reserve the two bars' height so the
+            // status is centred in the space between them. The ended placeholder (the
+            // replay states) is left exactly as it was.
+            !isEnded && "pb-16 pt-10 sm:pb-0 sm:pt-0"
+          )}
+        >
           {/* Decorative brand watermark + wave lines — sits behind the host-avatar
               placeholder content below, never replaces it. Purely cosmetic, so it's
               skipped entirely once real video is attached (showPlaceholder is false). */}
@@ -892,8 +904,10 @@ export default function VideoPlayer({ event, viewers, watch, onStage = false,
               </div>
             )
           ) : (
-            <div className="flex flex-col items-center gap-3">
-              <span className="grid h-24 w-24 place-items-center rounded-full bg-gradient-to-br from-white/25 to-white/5 text-3xl font-bold text-white shadow-lg backdrop-blur">
+            // Below sm the host is one compact row (initials beside name and status), which
+            // fits the space between the bars; from sm up, the original stacked avatar.
+            <div data-testid="player-host" className="flex items-center gap-2.5 text-left sm:flex-col sm:gap-3 sm:text-center">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-white/25 to-white/5 text-sm font-bold text-white shadow-lg backdrop-blur sm:h-24 sm:w-24 sm:text-3xl">
                 {initials(event.host)}
               </span>
               <div>

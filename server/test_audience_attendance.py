@@ -204,6 +204,9 @@ def test_an_email_claimed_at_two_events_counts_as_returning(db, org):
     second = make_event(db, org, "Two", visibility="private")
     register(db, first, "repeat@example.com", claimed=True)
     register(db, second, "repeat@example.com", claimed=True)
+    # Both went on air: a claim on an event that never did is a pre-show visit (bug #15).
+    sample(db, first, ticks=0, viewers=0)
+    sample(db, second, ticks=0, viewers=0)
     db.commit()
     assert attendance(db, org)["returning"] == 1
 

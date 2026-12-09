@@ -61,6 +61,25 @@ const SORTS = {
   "title:asc": "Sort: Title A–Z",
 };
 
+// How many events the unfiltered list holds: every non-deleted event except archived (bug
+// #14). The server sends it as `total`. An older API without it gets the same sum from the
+// canonical counts. `upcoming` is never added in: it is a derived aggregate of statuses that
+// are already counted under their own names, and adding it counted each upcoming event twice
+// (the "All events 05" card over a list of 3).
+function listedTotal(body) {
+  if (typeof body?.total === "number") return body.total;
+  const src = body?.counts || body?.display_counts || {};
+  return Object.entries(src).reduce(
+    (n, [k, v]) => (k === "archived" || k === UPCOMING_FILTER ? n : n + (Number(v) || 0)), 0);
+}
+
+// What each narrowing control reads as in the "filtered" notice.
+const STATUS_LABEL = {
+  [UPCOMING_FILTER]: "Upcoming",
+  [ON_AIR_FILTER]: "Live now",
+  ...Object.fromEntries(STATUS_FILTER_OPTIONS.map(([k, v]) => [k, v.label])),
+};
+
 function rangeParams(key, now = Date.now()) {
   const r = RANGES[key];
   if (!r || r.from === undefined) return {};
@@ -100,6 +119,7 @@ function useEventsPage({ status, q, page, sort, range }) {
         setState({ key, error: null, data: {
           items: list.data.items, total: list.data.total,
           counts: counts.data.display_counts || counts.data.counts,
+          allTotal: listedTotal(counts.data),
           attention: counts.data.attention || null,
         } });
       })
@@ -381,7 +401,8 @@ export default function OrganizationEvents() {
   const counts = data?.counts || {};
   const count = (...keys) => (data ? keys.reduce((n, k) => n + (counts[k] || 0), 0) : null);
   const tabCount = {
-    all: count(...Object.keys(counts).filter((k) => k !== "archived")),
+    // The number of events the unfiltered list shows, from the server (bug #14).
+    all: data ? data.allTotal : null,
     [UPCOMING_FILTER]: counts.upcoming !== undefined ? counts.upcoming : count("published", "scheduled", "ready_to_arm", "armed"),
     [ON_AIR_FILTER]: count("live", "degraded"),
     ended: count("ended"),
@@ -391,6 +412,20 @@ export default function OrganizationEvents() {
   const attentionTotal = attention ? attention.blocked + attention.conditional : null;
   const today = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   const filtering = Boolean(query || statusFilter !== "all" || range);
+  // The filters the list is ACTUALLY narrowed by right now (the applied search, not the
+  // keystrokes still being debounced). Named on screen whenever any applies, so a list shorter
+  // than the All events card always says why (bug #14).
+  const narrowedBy = [
+    statusFilter !== "all" && `Status: ${STATUS_LABEL[statusFilter] || statusFilter}`,
+    q && `Search: “${q}”`,
+    range && `Date: ${RANGES[range].label}`,
+  ].filter(Boolean);
+  const clearFilters = () => {
+    setQuery("");
+    setQ("");
+    setPage(1);
+    setUrl({ status: null, range: null });
+  };
 
   const del = async (ev) => {
     if (!window.confirm(`Delete "${ev.title || "this event"}"? This cannot be undone.`)) return;
@@ -498,7 +533,7 @@ export default function OrganizationEvents() {
       />
 
       <KpiRow>
-        <KpiTile icon={FiCalendar} tone="violet" label="All events" value={tabCount.all} caption="Including drafts and completed" />
+        <KpiTile icon={FiCalendar} tone="violet" label="All events" value={tabCount.all} caption="Including drafts and completed, not archived" />
         <KpiTile icon={FiRadio} tone="pink" label="Live now" value={tabCount[ON_AIR_FILTER]} caption="Requires active monitoring" />
         <KpiTile icon={FiClock} tone="sky" label="Upcoming" value={tabCount[UPCOMING_FILTER]}
           caption={tabCount[UPCOMING_FILTER] === null ? "Couldn’t load events" : "Scheduled and published before go-live"} />
@@ -617,6 +652,24 @@ export default function OrganizationEvents() {
                   <FiChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 </div>
               </div>
+              {/* Bug #14: a narrowed list says it is narrowed, by what, and how many events
+                  "All" holds, so a list shorter than the All events card is never left
+                  unexplained. `total` counts every match across all pages, not this page.
+                  Hidden while the new filter's answer is loading, so a label never sits beside
+                  the previous filter's count. */}
+              {narrowedBy.length > 0 && data && !loading && (
+                <div role="status" data-testid="events-filter-notice"
+                  className={cx("flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]", CONSOLE.muted)}>
+                  <span>
+                    {total} matching {total === 1 ? "event" : "events"} · Filtered by {narrowedBy.join(", ")}
+                    {tabCount.all !== null && ` · ${tabCount.all} in All events`}
+                  </span>
+                  <button type="button" onClick={clearFilters}
+                    className={cx("rounded px-1 font-semibold", CONSOLE.link, focusRing)}>
+                    Clear filters
+                  </button>
+                </div>
+              )}
             </div>
             <div className="border-t border-slate-100 dark:border-white/[0.08]">
               <DataTable
