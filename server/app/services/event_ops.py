@@ -13,8 +13,9 @@ writing `start_time` directly. It persists the previous and new window, re-evalu
 dependent domains that actually exist, and governs each recipient class separately.
 
 **Cancellation is never inferred.** A BroadcastSession ending, a producer disconnecting, a
-recording stopping and a LiveKit room closing are all ordinary. `notify_canceled` refuses
-unless `Event.status == "cancelled"` - an explicit, committed lifecycle state.
+recording stopping and a LiveKit room closing are all ordinary. `cancel_incident` and
+`notify_event_cancelled` (the attendees' notice) refuse unless `Event.status == "cancelled"` -
+an explicit, committed lifecycle state.
 
 **Activation is operator communication only.** Nothing in this module can reach an audience
 sender; it imports none, and the tests assert that going live mails no registrant.
@@ -39,6 +40,7 @@ from ..models import (
     EventActivationState,
     EventAssignment,
     EventIncident,
+    EventLifecycleEvent,
     EventReadinessState,
     EventRegistration,
     EventRehearsal,
@@ -606,3 +608,55 @@ def notify_incident(db: Session, background, event: Event,
            interruption_duration=event_comms._duration_between(started, incident.resumed_at),
            **shared)
     return state
+
+
+ATTENDEE_CANCELLED = "cancelled_audience"
+
+
+def notify_event_cancelled(db: Session, background, event: Event, *,
+                           previous_status: str | None) -> int:
+    """Tell an announced event's registered attendees it was cancelled (bug report #20).
+
+    Returns how many attendees were queued. Refuses unless the EVENT is authoritatively
+    cancelled, so a broadcast ending is never reported as a cancellation. It also refuses
+    unless the event was announced before (crud.event.UPCOMING_STATUSES), because a draft was
+    never shown to an audience. A name-only registration's `.invalid` placeholder is skipped,
+    as the registration confirmation already does. The LVE ledger row is the single-shot
+    marker, so a retried request sends nothing more.
+    """
+    from ..crud.event import UPCOMING_STATUSES
+
+    if event is None or event.status != "cancelled" or previous_status not in UPCOMING_STATUSES:
+        return 0
+    org, _ = _ctx(db, event)
+    if not _may_send("LVE-010", org):
+        return 0
+    if db.scalar(select(EventLifecycleEvent.id).where(
+            EventLifecycleEvent.event_id == event.id,
+            EventLifecycleEvent.family == "LVE-010",
+            EventLifecycleEvent.transition == ATTENDEE_CANCELLED).limit(1)) is not None:
+        return 0
+    attendees = {}
+    for registration in db.scalars(
+            select(EventRegistration).where(EventRegistration.event_id == event.id)).all():
+        address = (registration.email or "").strip()
+        if address and not address.lower().endswith(".invalid"):
+            attendees.setdefault(address.lower(), (address, registration.name))
+    if not attendees:
+        return 0
+
+    _ledger(db, org_id=event.org_id, family="LVE-010", transition=ATTENDEE_CANCELLED,
+            event_id=event.id,
+            detail=f"{len(attendees)} registered attendee(s); was {previous_status}")
+    shared = {
+        "event_title": event.title or "your event",
+        "org_name": org.name if org else "the organizer",
+        "was_scheduled": event_timestamp(event, event.start_time, org),
+        "zone": event_comms.event_zone_label(event, event.start_time, org),
+        "local_note": event_comms.LOCAL_TIME_NOTE,
+        "test_mode": is_test_org(org),
+    }
+    for address, name in attendees.values():
+        background.add_task(email_mod.send_event_cancelled_email, address,
+                            name=name or "there", **shared)
+    return len(attendees)

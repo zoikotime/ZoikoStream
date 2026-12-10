@@ -364,15 +364,19 @@ export default function OrganizationEvents() {
   }, [query]);
 
   const { data, loading, error, refresh: reload } = useEventsPage({ status: statusFilter, q, page, sort, range });
+  // `sideTick` re-reads everything outside the list: the side panels (the mini calendar's dots)
+  // and the Calendar view. It moves with every refresh of the list — this page's create and
+  // delete, and the regular refresh — so a change made anywhere (another tab, a teammate, an
+  // event going live) reaches the dots too, not only the list beside them (bug #21).
   const [sideTick, setSideTick] = useState(0);
   const side = useSideData(sideTick);
-  useInterval(() => {
-    if (!document.hidden) reload();
-  }, REFRESH_MS);
   const reloadAll = useCallback(() => {
     reload();
     setSideTick((t) => t + 1);
   }, [reload]);
+  useInterval(() => {
+    if (!document.hidden) reloadAll();
+  }, REFRESH_MS);
   // The breadcrumb's "Events": the canonical listing, /organization/events with nothing
   // narrowed. Its link clears what the URL holds (status, view, range, month, q); this clears
   // what the page holds itself — the search box, the page and the sort — which a navigation to
@@ -558,6 +562,7 @@ export default function OrganizationEvents() {
 
       {view === "calendar" ? (
         <EventsCalendar
+          refresh={sideTick}
           month={searchParams.get("month")}
           onMonth={(m) => setUrl({ month: m || null })}
           onOpen={(id) => navigate(`/organization/events/${id}`)}

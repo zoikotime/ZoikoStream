@@ -51,7 +51,8 @@ export default function useEventStream(eventId, onEnvelope, regToken, linkToken,
   // session when the socket connects; heartbeats never extend it.
   const [token] = useState(() => readToken());
   const authKey = token || regToken || linkToken;
-  const [status, setStatus] = useState(authKey ? "connecting" : "unauthorized"); // connecting | open | reconnecting | offline | unauthorized
+  // connecting | open | reconnecting | offline | unauthorized | closed (disconnect() was called)
+  const [status, setStatus] = useState(authKey ? "connecting" : "unauthorized");
   // The server's close reason (e.g. a join-window/ban/invalid-session message) — only
   // meaningful alongside status === "unauthorized". Every other caller ignores it, so this
   // is purely additive.
@@ -75,6 +76,20 @@ export default function useEventStream(eventId, onEnvelope, regToken, linkToken,
     setAttempt(0);
     setCloseReason(null);
     setLatency(null);
+  }
+
+  // Bug #19: pausing closes the socket (the effect below cleans up), so a "reconnecting" or
+  // "offline" verdict from before the pause no longer describes anything. Nothing retries
+  // while paused, and the viewer page was showing "Reconnecting…" over the capacity wait.
+  // Back to "connecting", which the pause lifting then settles. A refusal ("unauthorized")
+  // is kept: it is still the reason chat is unavailable. Same render-time pattern as above.
+  const [pausedSeen, setPausedSeen] = useState(paused);
+  if (paused !== pausedSeen) {
+    setPausedSeen(paused);
+    if (paused && (status === "reconnecting" || status === "offline")) {
+      setStatus("connecting");
+      setAttempt(0);
+    }
   }
 
   const socket = useRef(null);
@@ -102,6 +117,7 @@ export default function useEventStream(eventId, onEnvelope, regToken, linkToken,
     let everOpen = false;
 
     const connect = () => {
+      retryTimer.current = null; // this attempt is the one a pending retry was waiting to make
       const ws = new WebSocket(wsUrl(eventId, token, regToken, linkToken));
       socket.current = ws;
 
@@ -172,9 +188,22 @@ export default function useEventStream(eventId, onEnvelope, regToken, linkToken,
       };
     };
 
+    // Bug #19: the browser says the network is back. A retry waiting out its backoff (up to
+    // ~20 s) is made now instead, so "Reconnecting…" / "still retrying" clears as soon as the
+    // connection really is back, not on the next tick. Only when a retry is pending: never
+    // beside an open socket or a handshake in flight, and never after a refusal, a deliberate
+    // disconnect or the page going away (none of those leaves a retry scheduled).
+    const onOnline = () => {
+      if (closed || manuallyClosed.current || retryTimer.current === null) return;
+      clearTimeout(retryTimer.current);
+      connect();
+    };
+    window.addEventListener("online", onOnline);
+
     connect();
     return () => {
       closed = true;
+      window.removeEventListener("online", onOnline);
 
       clearTimeout(retryTimer.current);
       clearInterval(pingTimer.current);
@@ -207,7 +236,9 @@ export default function useEventStream(eventId, onEnvelope, regToken, linkToken,
     socket.current = null;
 
     setLatency(null);
-    setStatus("offline");
+    // Not "offline": the viewer banner reads that as "still retrying in the background", and
+    // a socket closed on purpose is never retried (bug #19).
+    setStatus("closed");
   }, []);
 
   return { status, closeReason, latency, attempt, send, disconnect };

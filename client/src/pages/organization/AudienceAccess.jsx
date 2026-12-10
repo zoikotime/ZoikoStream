@@ -496,14 +496,23 @@ export default function AudienceAccess() {
     },
   ];
 
+  // A spreadsheet has no tooltip, so each cell must say what it means on its own.
+  // Starts (bug #9): the header names the clock, and the value is normalised to UTC so the
+  // label holds whatever offset the API sends (an unscheduled event has no time to state).
+  // Capacity (bug #8): a NULL registration_limit is a real "no limit", exported as the
+  // product's word for it (Plan, usage & billing). A zero limit stays 0.
+  const startsUtc = (iso) => {
+    const t = iso ? new Date(iso) : null;
+    return t && !Number.isNaN(t.getTime()) ? t.toISOString().replace(".000Z", "Z") : "";
+  };
   const exportRows = () =>
     downloadCsv("audience-access.csv", rows, [
       ["Event", (r) => r.title || ""],
-      ["Starts", (r) => r.start_time || ""],
+      ["Starts (UTC)", (r) => startsUtc(r.start_time)],
       ["Visibility", (r) => visLabel(r.visibility)],
       ["Registration required", (r) => (r.registration_required ? "yes" : "no")],
       ["Registered", (r) => r.registered ?? ""],
-      ["Capacity", (r) => r.limit ?? ""],
+      ["Capacity", (r) => r.limit ?? "Unlimited"],
     ]);
 
   return (

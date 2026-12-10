@@ -1279,7 +1279,8 @@ function EventWatchPage() {
       </main>
 
       <footer className="border-t border-slate-200 py-6 text-center text-xs text-slate-400 dark:border-white/10">
-        © 2024 ZoikoStream. All rights reserved.
+        {/* The current year, read from the clock (bug #3: this said 2024). */}
+        © {new Date().getFullYear()} ZoikoStream. All rights reserved.
       </footer>
 
       <FeedbackModal

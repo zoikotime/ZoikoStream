@@ -244,11 +244,19 @@ def security_url() -> str:
     return public_base_url() + "/organization/settings?tab=security"
 
 
+# Bug #5: a newline between adjacent cells, rows and paragraphs. A mail client builds the
+# inbox preview from the HTML's text nodes as they stand, so elements written back to back
+# ("</td><td>", "</tr><tr>", "</p><p>") ran their words together there:
+# "Event referenceAB12CD34StatusCancelled". Whitespace between table cells and between block
+# paragraphs is not rendered, so the email itself looks exactly the same.
+_BETWEEN = "\n"
+
+
 def _security_rows_html(rows):
-    return "".join(
+    return _BETWEEN.join(
         '<tr><td style="padding:10px 0;color:#4a4a5a;font-size:14px;">'
         + html.escape(k)
-        + '</td><td style="padding:10px 0;text-align:right;font-size:14px;">'
+        + "</td>" + _BETWEEN + '<td style="padding:10px 0;text-align:right;font-size:14px;">'
         + html.escape(v)
         + "</td></tr>"
         for k, v in rows
@@ -3382,11 +3390,11 @@ def _viewer_invite_html(name: str, event_title: str, watch_url: str, inviter_nam
 def _commercial_html(title: str, name: str, lines: list[str], rows: list[tuple[str, str]] | None = None,
                       cta_label: str | None = None, cta_url: str | None = None) -> str:
     safe_name = html.escape(name or "there")
-    body = "".join(f"<p>{line}</p>" for line in lines)
+    body = _BETWEEN.join(f"<p>{line}</p>" for line in lines)    # bug #5, see _BETWEEN
     table = ""
     if rows:
-        row_html = "".join(
-            f'<tr><td style="padding:10px 0;color:#888;">{html.escape(k)}</td>'
+        row_html = _BETWEEN.join(
+            f'<tr><td style="padding:10px 0;color:#888;">{html.escape(k)}</td>{_BETWEEN}'
             f'<td style="padding:10px 0;text-align:right;">{html.escape(v)}</td></tr>'
             for k, v in rows
         )
@@ -3537,8 +3545,8 @@ def _contact_html(name: str, email: str, org: str, country: str, topic: str, mes
     from a public form is a stored-XSS delivery vehicle aimed at us."""
     rows = [("Name", name), ("Work email", email), ("Organization", org or "—"),
             ("Country / region", country), ("Topic", topic)]
-    row_html = "".join(
-        f'<tr><td style="padding:8px 0;color:#888;white-space:nowrap;">{html.escape(k)}</td>'
+    row_html = _BETWEEN.join(                                    # bug #5, see _BETWEEN
+        f'<tr><td style="padding:8px 0;color:#888;white-space:nowrap;">{html.escape(k)}</td>{_BETWEEN}'
         f'<td style="padding:8px 0;text-align:right;">{html.escape(v)}</td></tr>'
         for k, v in rows
     )
@@ -3611,8 +3619,8 @@ def _contact_summary(first: str, last: str, org: str, topic: str, message: str) 
 
 
 def _contact_confirmation_html(first: str, rows: list[tuple[str, str]]) -> str:
-    row_html = "".join(
-        f'<tr><td style="padding:8px 12px 8px 0;color:#888;white-space:nowrap;vertical-align:top;">{html.escape(k)}</td>'
+    row_html = _BETWEEN.join(                                    # bug #5, see _BETWEEN
+        f'<tr><td style="padding:8px 12px 8px 0;color:#888;white-space:nowrap;vertical-align:top;">{html.escape(k)}</td>{_BETWEEN}'
         f'<td style="padding:8px 0;">{html.escape(v)}</td></tr>'
         for k, v in rows
     )
@@ -4279,6 +4287,30 @@ def send_event_incident_email(to, *, name, variant, event_title, reference, reas
               "team can give you more once the review is complete.")
     return _lve_send(to, subject, "Event update", headline, LVE_010_PREHEADER, rows, body,
                      "View event", event_url(event_id), footer, test_mode)
+
+
+LVE_010_ATTENDEE_CANCELLED_SUBJECT = "{event} was cancelled"
+LVE_010_ATTENDEE_PREHEADER = "This event won't take place."
+
+
+def send_event_cancelled_email(to, *, name, event_title, org_name, was_scheduled, zone,
+                               local_note, test_mode=False):
+    """LVE-010 to a registered ATTENDEE: the event they registered for will not take place
+    (bug report #20).
+
+    Not the operator incident notice above: no reason category, no review detail, no console
+    link. It carries no link at all. The cancellation is the whole message, and an attendee's
+    only personal link is an invitation secret, which no LVE template accepts. The wording is
+    the viewer page's own ("This event was cancelled", "won't take place")."""
+    body = (f"Hi {name}, {event_title} has been cancelled and won't take place. "
+            "You don't need to do anything.")
+    rows = [("Event", event_title), ("Hosted by", org_name),
+            ("Was scheduled for", was_scheduled), ("Event timezone", zone),
+            ("Status", "Cancelled")]
+    footer = "You're receiving this because you registered for this event. " + local_note
+    return _lve_send(to, LVE_010_ATTENDEE_CANCELLED_SUBJECT.format(event=event_title),
+                     "Event cancelled", "This event was cancelled.",
+                     LVE_010_ATTENDEE_PREHEADER, rows, body, None, None, footer, test_mode)
 
 
 # -- LVE-011 Completion and replay --------------------------------------------------------
