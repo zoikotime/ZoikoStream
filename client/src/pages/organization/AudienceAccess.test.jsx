@@ -401,7 +401,9 @@ describe("export", () => {
     expect(registered(full)).toBe(10);
     expect(registered(open)).toBe(0);          // a counted zero, exported as 0
     expect(capacity(full)).toBe(10);
-    expect(capacity(open)).toBe("");           // genuinely uncapped — not invented
+    // Genuinely uncapped: no number is invented, and the cell says so rather than sitting blank
+    // (bug report #8 — an empty cell was ambiguous in a spreadsheet).
+    expect(capacity(open)).toBe("Unlimited");
   });
 });
 

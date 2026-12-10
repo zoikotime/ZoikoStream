@@ -68,7 +68,8 @@ export default function AuthLayout() {
                   </Fragment>
                 ))}
               </nav>
-              <p>&copy; 2026 Zoiko Tech Inc.</p>
+              {/* The current year, read from the clock (bug #3: a literal goes stale). */}
+              <p>&copy; {new Date().getFullYear()} Zoiko Tech Inc.</p>
             </footer>
           </main>
         </div>

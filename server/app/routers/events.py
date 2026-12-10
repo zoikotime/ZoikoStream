@@ -1056,6 +1056,10 @@ def update_event(event_id: uuid.UUID, data: EventUpdate, background: BackgroundT
     # LVE-011: completion is announced from the committed ended status, and reports where the
     # recording actually is rather than implying it is finished.
     event_closeout.notify_event_ended(db, background, updated)
+    # LVE-010, bug report #20: Cancel Event is this PATCH, and nothing told the attendees.
+    # Read from the committed status and the status before it, so only a real transition
+    # from an announced status into "cancelled" sends, and a repeat save sends nothing.
+    event_ops.notify_event_cancelled(db, background, updated, previous_status=previous_status)
     # With the display status: a Missed event rescheduled to a future start comes back
     # "scheduled" in this very response, so no stale Missed badge survives the save.
     return _with_display(db, [updated])[0]

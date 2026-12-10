@@ -6,6 +6,7 @@ import { ConsoleButton as Button } from "../../ui/Button";
 import { CONSOLE, cx, focusRing, panelSurface } from "../../ui/tokens";
 import { displayStatusOf, statusMeta } from "../../data/events";
 import { dayKey, monthKey, overlapping, parseMonth } from "../../data/eventCalendar";
+import useMediaQuery from "../../hooks/useMediaQuery";
 
 // Events › Calendar (ZST-UX-NAV-001 §5, events.calendar: "Calendar and scheduling conflicts").
 // One month of the organization's events, placed on the day they start in YOUR zone, with
@@ -16,16 +17,25 @@ import { dayKey, monthKey, overlapping, parseMonth } from "../../data/eventCalen
 
 const MAX = 100; // /events page_size ceiling — past it the calendar says so rather than hide rows
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// Phones (bug #16): the seven-day grid needs 720px, more than a phone has, so it scrolled
+// sideways — days past the screen edge, time labels cut at it, titles down to one letter.
+// Below 768px the same month is a day-by-day agenda instead; from 768px it is the grid.
+// Rendered one or the other (not both, hidden by CSS), so each event is one control.
+const PHONE = "(max-width: 767.98px)";
 const DOT = {
   brand: "bg-violet-500", info: "bg-blue-500", warning: "bg-amber-500",
   danger: "bg-rose-500", success: "bg-green-500", neutral: "bg-slate-400",
 };
 
-export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
+// `refresh`: the Events page's refresh counter. Each change re-reads the month on screen, so an
+// event added, rescheduled or deleted — here or anywhere else — shows without changing month
+// (bug #21). Loading is keyed on the month alone, so a refresh never flashes "Loading…".
+export default function EventsCalendar({ month: monthParam, onMonth, onOpen, refresh }) {
   const month = parseMonth(monthParam);
   const key = monthKey(month);
   const [state, setState] = useState({ key: null, data: null, error: null });
   const [tick, setTick] = useState(0);
+  const phone = useMediaQuery(PHONE);
 
   useEffect(() => {
     let alive = true;
@@ -38,13 +48,15 @@ export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
       },
     })
       .then((r) => alive && setState({ key, data: r.data, error: null }))
-      .catch((e) => alive && setState({ key, data: null, error: e }));
+      // A failed re-read of the month already on screen keeps it, as the list does; a month
+      // that never loaded still says so and offers Retry.
+      .catch((e) => alive && setState((prev) => (prev.key === key && prev.data ? prev : { key, data: null, error: e })));
     return () => {
       alive = false;
     };
     // `month` is derived from `key`; the key is the dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tick]);
+  }, [key, tick, refresh]);
 
   const items = useMemo(() => (state.key === key ? state.data?.items || [] : []), [state, key]);
   const clash = useMemo(() => overlapping(items), [items]);
@@ -66,6 +78,7 @@ export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
     const day = i - lead + 1;
     return day >= 1 && day <= daysInMonth ? new Date(month.getFullYear(), month.getMonth(), day) : null;
   });
+  const days = cells.filter(Boolean);
   const today = dayKey(new Date());
   const label = month.toLocaleDateString("en-US", { month: "long", year: "numeric" });
   const shift = (n) => onMonth(monthKey(new Date(month.getFullYear(), month.getMonth() + n, 1)));
@@ -78,9 +91,11 @@ export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
   return (
     <section aria-label={`Event calendar, ${label}`} className={cx(panelSurface, "overflow-hidden")}>
       <div className={cx("flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3", CONSOLE.divider)}>
-        <div className="flex items-center gap-2">
+        {/* Wraps rather than overflows on the narrowest phones; the label keeps its fixed width
+            from 768px, so the month controls do not shift as the month name changes there. */}
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" size="sm" iconOnly leftIcon={FiChevronLeft} aria-label="Previous month" onClick={() => shift(-1)} />
-          <h2 className={cx("min-w-[10rem] text-center font-semibold", CONSOLE.heading)} aria-live="polite">{label}</h2>
+          <h2 className={cx("text-center font-semibold md:min-w-[10rem]", CONSOLE.heading)} aria-live="polite">{label}</h2>
           <Button variant="secondary" size="sm" iconOnly leftIcon={FiChevronRight} aria-label="Next month" onClick={() => shift(1)} />
           <Button variant="ghost" size="sm" onClick={() => onMonth("")}>Today</Button>
         </div>
@@ -95,6 +110,9 @@ export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
           )}
         </p>
       </div>
+      {phone ? (
+        <MonthAgenda days={days} byDay={byDay} clash={clash} today={today} label={label} loading={loading} onOpen={onOpen} />
+      ) : (
       <div className="overflow-x-auto">
         <div className="grid min-w-[720px] grid-cols-7">
           {WEEKDAYS.map((d) => (
@@ -165,6 +183,115 @@ export default function EventsCalendar({ month: monthParam, onMonth, onOpen }) {
           })}
         </div>
       </div>
+      )}
     </section>
+  );
+}
+
+const longDay = (d) => d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+const shortDay = (d) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+
+// The phone layout (bug #16): the month as a list of days, from the same events, overlap marks
+// and day placement as the grid. A day with events lists every one of them — whole time, whole
+// title (wrapping), status, and the overlap mark — each opening its workspace as in the grid.
+// Days in between with nothing on are folded into one "No events" line; today is always its
+// own line, so the reader can find where they are in the month.
+function MonthAgenda({ days, byDay, clash, today, label, loading, onOpen }) {
+  // Nothing to list until the month has answered, rather than a "No events" that isn't true.
+  if (loading) return <div className="min-h-[8rem]" />;
+
+  // The grid's day lists, read-only here: every event of a day is listed, so each is listed
+  // once (by id) and earliest first. Undated events have no day, in either layout.
+  const dayList = (k) => {
+    const seen = new Set();
+    return (byDay[k] || [])
+      .filter((e) => !seen.has(e.id) && seen.add(e.id))
+      .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+  };
+  const rows = [];
+  for (const date of days) {
+    const k = dayKey(date);
+    const list = dayList(k);
+    const last = rows[rows.length - 1];
+    if (list?.length) rows.push({ k, date, list });
+    else if (last && !last.list && last.k !== today && k !== today) last.end = date;
+    else rows.push({ k, date, end: date });
+  }
+  if (rows.every((r) => !r.list) && !rows.some((r) => r.k === today)) {
+    return <p className={cx("px-4 py-6 text-[13px]", CONSOLE.muted)}>No events in {label}.</p>;
+  }
+
+  return (
+    <ol aria-label={`Events by day, ${label}`} className={cx("divide-y", CONSOLE.divideY)}>
+      {rows.map((row) => {
+        const isToday = row.k === today;
+        const todayTag = isToday && (
+          <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[11px] font-semibold text-white">Today</span>
+        );
+        if (!row.list) {
+          const span = row.end > row.date ? `${shortDay(row.date)} – ${shortDay(row.end)}` : shortDay(row.date);
+          return (
+            <li key={row.k} className={cx("flex flex-wrap items-center gap-2 px-4 py-2.5 text-[12.5px]", CONSOLE.muted)}>
+              <span>{span} · No events</span>
+              {todayTag}
+            </li>
+          );
+        }
+        return (
+          <li key={row.k} className="px-4 py-3">
+            <h3 className={cx("flex flex-wrap items-center gap-2 text-[13px] font-semibold", CONSOLE.heading)}>
+              {longDay(row.date)} {todayTag}
+            </h3>
+            <ul className="mt-2 space-y-1.5">
+              {row.list.map((e) => {
+                const st = statusMeta(displayStatusOf(e));
+                const overlaps = clash.has(e.id);
+                const time = new Date(e.start_time).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+                return (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => onOpen(e.id)}
+                      className={cx(
+                        "flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left",
+                        overlaps
+                          ? "bg-amber-50 ring-1 ring-amber-300 dark:bg-amber-500/10 dark:ring-amber-500/40"
+                          : "bg-slate-100 dark:bg-white/[0.06]",
+                        "hover:bg-violet-50 dark:hover:bg-violet-500/15",
+                        focusRing
+                      )}
+                    >
+                      <span aria-hidden="true" className={cx("mt-1.5 h-2 w-2 shrink-0 rounded-full", DOT[st.tone] || DOT.neutral)} />
+                      <time dateTime={e.start_time} className={cx("min-w-[3.75rem] shrink-0 whitespace-nowrap text-[12.5px] leading-5 tabular-nums", CONSOLE.body)}>
+                        {time}
+                      </time>
+                      {/* The sr-only commas make the button's name "11:30 AM, Title, Scheduled",
+                          as the grid's is, rather than the parts run together. */}
+                      <span className="sr-only">, </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={cx("block break-words text-[13.5px] font-medium leading-5", CONSOLE.heading)}>
+                          {e.title || "Untitled event"}
+                        </span>
+                        {/* body, not muted: muted (slate-500) is 4.35:1 on the slate-100 entry. */}
+                        <span className={cx("mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px]", CONSOLE.body)}>
+                          <span className="sr-only">, </span>
+                          <span>{st.label}</span>
+                          {overlaps && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-300">
+                              <span className="sr-only">, </span>
+                              <FiAlertTriangle aria-hidden="true" /> Overlaps another event
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
