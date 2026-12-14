@@ -27,10 +27,25 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server/ ./server/
+# Ship the app's bytecode. PYTHONDONTWRITEBYTECODE (above) stops a worker from caching it at
+# runtime, so without this every worker compiled the app's ~4.8 MB of source on every boot:
+# about 0.6 CPU-seconds, ~9% of a worker's import of app.main, measured in this image.
+RUN python -m compileall -q /app/server/app
 COPY --from=client /client/dist ./client/dist
 
 WORKDIR /app/server
-# ponytail: one worker. main.py's lifespan starts the scheduler/sampler tickers per process,
-# so N workers write N copies of every analytics snapshot and fire scheduled polls N times.
-# Scale with Cloud Run instances, not workers. Cloud Run injects $PORT.
-CMD exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 4
+# Workers: 4 by default (request queuing under concurrent load). WEB_CONCURRENCY overrides it
+# at `docker run` without a rebuild. Several workers are safe: the background tickers run only
+# in the process holding the Postgres leader lock (main.py lifespan,
+# db.try_acquire_ticker_leadership), not once per worker.
+#
+# --timeout-worker-healthcheck: uvicorn pings each worker from 0.5s after spawning it and
+# SIGKILLs one that has not answered within this many seconds (default 5). A worker cannot
+# answer before its interpreter is up, and all four import app.main at once, several CPU-seconds
+# each. On a busy VM (the old container keeps serving during a deploy) the first worker missed
+# the 5s ping, was killed and restarted from scratch ("Child process [8] died"), and the new
+# container failed the deploy health check (production deploy of 2026-12-10). Reproduced with
+# `docker run --cpus=1`; 60 removes the kill. The option needs uvicorn >= 0.37.
+# Cloud Run injects $PORT.
+CMD exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} \
+    --workers ${WEB_CONCURRENCY:-4} --timeout-worker-healthcheck 60
