@@ -12,6 +12,9 @@ path: /organization/users
 - Viewer — watches events.
 Guide is available to hosts and organization admins.
 
+## Inviting team members
+Organization admins invite team members from the Organization console: open Organization, then Users, and choose Invite member. Enter the person's email address and pick their role (organization admin, host, speaker or viewer). They receive an email invitation and join the organization when they accept it. Pending invitations are listed on the same page, where an admin can resend or cancel them. Guide cannot send invitations or change anyone's role for you.
+
 ## What Guide can do
 Guide explains your events, readiness, audience access, recordings and replay, live health, analytics, planning and the developer platform, using the same permissions you have. It can draft text, make low-risk changes after you confirm them, and open the right page for anything else.
 

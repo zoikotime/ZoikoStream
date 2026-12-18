@@ -105,6 +105,40 @@ def org_overview(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
         "live_sessions": live})
 
 
+# ── Event list ───────────────────────────────────────────────────────────────────────
+
+@register(id="org.events", title="Events", owner="Events service", risk="R0",
+          capability="event_analysis")
+def org_events(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
+    """The caller's events, newest first. Org admins see every event in the organization;
+    anyone else only events they created or are assigned to."""
+    from app.models.event import EventAssignment
+
+    q = select(Event).where(Event.org_id == actor.org_id)
+    admin = is_org_admin(actor.user)
+    if not admin:
+        assigned = select(EventAssignment.event_id).where(EventAssignment.user_id == actor.user.id)
+        q = q.where((Event.created_by == actor.user.id) | (Event.id.in_(assigned)))
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    events = db.scalars(q.order_by(Event.start_time.desc().nullslast(),
+                                   Event.created_at.desc()).limit(10)).all()
+    src = Source(id="org:events", label="Events", source_class="authoritative",
+                 owner="Events service", updated_at=now())
+    rows = [row(e.title or "Untitled event", "info",
+                value=(e.status or "").replace("_", " ").title(),
+                detail=_fmt_when(e.start_time, e.timezone)) for e in events]
+    empty = "No events in your organization yet" if admin else "You have not been assigned any events"
+    scope = "your organization" if admin else "you"
+    summary = (f"{total} event(s) for {scope}" + (f"; the {len(events)} most recent are listed."
+               if total > len(events) else ".")) if total else empty + "."
+    return ToolResult("org.events", [status_card("Events", rows or [row(empty, "info")], [src],
+                                                 subtitle=f"{total} total")], [src],
+                      summary=summary, actions=[nav("Open events", "/organization/events")],
+                      facts={"total": total, "scope": "organization" if admin else "assigned",
+                             "events": [{"title": e.title, "status": e.status,
+                                         "start": iso(e.start_time)} for e in events]})
+
+
 # ── Event configuration ──────────────────────────────────────────────────────────────
 
 @register(id="event.summary", title="Event configuration", owner="Events service",

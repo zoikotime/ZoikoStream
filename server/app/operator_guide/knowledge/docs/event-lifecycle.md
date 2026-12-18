@@ -5,6 +5,9 @@ version: "2026.10"
 path: /organization/events
 ---
 
+## Creating an event
+To create an event, open the Organization console and choose Create event (the button at the top of the left sidebar, also available from the Events page). Give the event a title, a start time and time zone, and choose its audience access (public, private or unlisted), then save it. A new event starts as a draft; publish it when it is ready for an audience. Organization admins and hosts can create events. Guide cannot create an event for you; it can draft a description and explain each setting.
+
 ## Event statuses
 An event moves through these statuses: draft, published, scheduled, ready to arm, armed, live, degraded, ended, cancelled and archived.
 - Draft — being prepared; not visible to an audience.

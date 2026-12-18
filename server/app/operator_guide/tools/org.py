@@ -141,3 +141,39 @@ def platform_status(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
                                                       [src])],
                       [src], summary=summary, actions=[nav("Open status page", "/status")],
                       facts={"incidents": len(incidents), "maintenance": len(maint)})
+
+
+# ── Organizations (platform scope) ───────────────────────────────────────────────────
+
+@register(id="platform.organizations", title="Organizations", owner="Organization service",
+          risk="R0", capability="event_analysis")
+def platform_organizations(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
+    """A Super Admin sees every tenant (the Organizations console already lists them); anyone
+    else sees only their own organization — Guide never reveals other tenants."""
+    from sqlalchemy import func
+    from app.models.organization import Organization
+
+    src = Source(id="platform:organizations", label="Organizations", source_class="authoritative",
+                 owner="Organization service", updated_at=now())
+    if actor.role != "super_admin":
+        org = actor.org
+        return ToolResult(
+            "platform.organizations",
+            [status_card("Your organization", [row(org.name, "info",
+                                                   value=(org.status or "active").title())], [src])],
+            [src], summary=f"You belong to one organization: {org.name}. I can only show "
+                           "organizations you belong to.", facts={"scope": "organization"})
+    by_status = dict(db.execute(select(Organization.status, func.count(Organization.id))
+                                .group_by(Organization.status)).all())
+    total = sum(by_status.values())
+    recent = db.scalars(select(Organization).order_by(Organization.created_at.desc())
+                        .limit(10)).all()
+    rows = [row(o.name, "ready" if (o.status or "active") == "active" else "review",
+                value=(o.status or "active").title()) for o in recent]
+    breakdown = ", ".join(f"{n} {s}" for s, n in sorted(by_status.items()))
+    summary = f"The platform has {total} organization(s)" + (f" ({breakdown})." if breakdown else ".")
+    return ToolResult("platform.organizations",
+                      [status_card("Organizations", rows or [row("No organizations", "info")], [src],
+                                   subtitle=f"Platform-wide · {total} total, newest {len(rows)} shown")],
+                      [src], summary=summary, actions=[nav("Open organizations", "/admin/organizations")],
+                      facts={"scope": "platform", "total": total, "by_status": by_status})
