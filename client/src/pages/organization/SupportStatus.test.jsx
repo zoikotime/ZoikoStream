@@ -10,7 +10,7 @@
 // The page now reads `service_status` (services/org.customer_status): only the services the
 // platform can actually check, each with a status from real evidence, and a count of recorded
 // incidents. The assertions are mostly about what must NOT appear.
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -391,7 +391,8 @@ describe("refreshing", () => {
     show();
     await heading();
 
-    expect(screen.getByText(/11:30 UTC/)).toBeInTheDocument();
+    // To the second, so a refresh within the same minute visibly changes it.
+    expect(screen.getByText(/11:30:00 UTC/)).toBeInTheDocument();
     expect(screen.getByText(/updated every 60 seconds/)).toBeInTheDocument();
   });
 
@@ -412,6 +413,157 @@ describe("refreshing", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(bodyRows()).toHaveLength(3);
     expect(within(rowFor("Live streaming")).getByText("Operational")).toBeInTheDocument();
+  });
+});
+
+
+// ── the Refresh button ─────────────────────────────────────────────────────────────────
+//
+// Reported: clicking Refresh changed nothing — no loading state, same timestamp, no error. The
+// request did go out and the server did answer with a new generated_at, but the button looked
+// the same throughout, and the stamp was shown to the minute: the page also re-reads every 60
+// seconds, so a refresh usually landed in the minute already on screen. Pressing it again while
+// a request was outstanding queued a second full request; so did the timer.
+describe("the Refresh button", () => {
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const requests = () => vi.mocked(api.get).mock.calls.length;
+  const refreshButton = () => screen.getByRole("button", { name: /refresh/i });
+  const spinning = (button) => button.querySelector("svg.animate-spin") !== null;
+  // 40 seconds after OVERVIEW — the same minute — with Recording now degraded.
+  const LATER = {
+    ...withServices([SERVICES[0], { ...SERVICES[1], status: "warn" }, SERVICES[2]], "warn"),
+    generated_at: "2026-09-22T11:30:40Z",
+  };
+
+  it("shows that a refresh is running, then the new answer and its time", async () => {
+    const user = userEvent.setup();
+    show();
+    await heading();
+    expect(screen.getByText(/11:30:00 UTC/)).toBeInTheDocument();
+    const answer = deferred();
+    vi.mocked(api.get).mockImplementationOnce(() => answer.promise);
+
+    const button = refreshButton();
+    await user.click(button);
+
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(spinning(button)).toBe(true);
+    // Unavailable, but still focusable: a disabled button would drop focus to the page.
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveFocus();
+    // Nothing changes until the answer arrives: the stamp is the server's, not the click's.
+    expect(screen.getByText(/11:30:00 UTC/)).toBeInTheDocument();
+
+    await act(async () => answer.resolve({ data: LATER }));
+
+    expect(screen.getByText(/11:30:40 UTC · updated every 60 seconds/)).toBeInTheDocument();
+    expect(within(rowFor("Recording & replay")).getByText("Degraded")).toBeInTheDocument();
+    expect(button).not.toHaveAttribute("aria-busy");
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(spinning(button)).toBe(false);
+    expect(button).toHaveFocus();
+  });
+
+  it("sends one request however often it is pressed while one is outstanding", async () => {
+    const user = userEvent.setup();
+    show();
+    await heading();
+    const before = requests();
+    const answer = deferred();
+    vi.mocked(api.get).mockImplementationOnce(() => answer.promise);
+
+    const button = refreshButton();
+    await user.click(button);
+    // jsdom applies no stylesheet, so pointer-events: none does not stop these: they reach
+    // the handler, which is what is under test. Mouse, keyboard and a bare click event.
+    await user.click(button);
+    await user.click(button);
+    await user.keyboard("{Enter}");
+    fireEvent.click(button);
+    expect(requests() - before).toBe(1);
+
+    await act(async () => answer.resolve({ data: LATER }));
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-busy"));
+    expect(requests() - before).toBe(1); // nothing was queued behind it
+
+    await user.click(button);
+    await waitFor(() => expect(requests() - before).toBe(2));
+  });
+
+  it("keeps the last good answer and its time when a refresh fails, says so, and gives the button back", async () => {
+    const user = userEvent.setup();
+    show();
+    await heading();
+    vi.mocked(api.get).mockRejectedValueOnce(new Error("network down"));
+
+    await user.click(refreshButton());
+
+    expect(await screen.findByTestId("status-stale")).toHaveTextContent(/Status information is temporarily unavailable/);
+    expect(bodyRows()).toHaveLength(3);
+    expect(screen.getByText(/^Last updated .*11:30:00 UTC · retrying every 60 seconds$/)).toBeInTheDocument();
+    expect(refreshButton()).not.toHaveAttribute("aria-busy");
+    expect(refreshButton()).not.toHaveAttribute("aria-disabled");
+    expect(spinning(refreshButton())).toBe(false);
+  });
+
+  it("keeps the older answer marked stale while a retry runs, until the retry answers", async () => {
+    const user = userEvent.setup();
+    show();
+    await heading();
+    vi.mocked(api.get).mockRejectedValueOnce(new Error("network down"));
+    await user.click(refreshButton());
+    await screen.findByTestId("status-stale");
+
+    const retry = deferred();
+    vi.mocked(api.get).mockImplementationOnce(() => retry.promise);
+    await user.click(refreshButton());
+
+    expect(refreshButton()).toHaveAttribute("aria-busy", "true");
+    // Not headlined as current while the retry runs.
+    expect(screen.getByTestId("status-stale")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("We can't refresh service status right now.");
+
+    await act(async () => retry.resolve({ data: LATER }));
+
+    expect(screen.queryByTestId("status-stale")).toBeNull();
+    expect(screen.getByText(/11:30:40 UTC · updated every 60 seconds/)).toBeInTheDocument();
+  });
+
+  it("still refreshes on its own every 60 seconds, and skips a tick while a refresh is outstanding", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      show();
+      await heading();
+      // The first load fully settled (a tick while a request is outstanding is skipped).
+      await waitFor(() => expect(refreshButton()).not.toHaveAttribute("aria-busy"));
+      const before = requests();
+
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(requests() - before).toBe(1);
+      await waitFor(() => expect(refreshButton()).not.toHaveAttribute("aria-busy"));
+
+      // A manual refresh is outstanding when the next tick comes: the tick adds nothing.
+      const answer = deferred();
+      vi.mocked(api.get).mockImplementationOnce(() => answer.promise);
+      fireEvent.click(refreshButton());
+      expect(requests() - before).toBe(2);
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(requests() - before).toBe(2);
+
+      await act(async () => answer.resolve({ data: LATER }));
+      expect(screen.getByText(/11:30:40 UTC/)).toBeInTheDocument();
+
+      // And the timer carries on afterwards.
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(requests() - before).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

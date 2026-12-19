@@ -24,14 +24,20 @@ import Card from "../Card";
 // Chart bodies keep their exact recharts config so visuals are unchanged.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Theme-derived grid/axis colors (was duplicated in every card).
+// Theme-derived grid/axis colors (was duplicated in every card). Every chart's axis labels
+// take `axis`, so they read the same everywhere.
 function useChartTheme() {
   const { theme } = useTheme();
   const dark = theme === "dark";
   return {
     dark,
     grid: dark ? "#1e293b" : "#f1f5f9", // slate-800 / slate-100
-    axis: dark ? "#64748b" : "#94a3b8", // slate-500 / slate-400
+    // Axis label text (recharts paints tick labels in the axis stroke): slate-400 in both
+    // themes. In dark it measures 7.7:1 on the console's near-black panels and 6.9:1 on a
+    // slate-900 card, above the 4.5:1 WCAG AA asks of 11px text. The old dark values, slate-500
+    // here (3.75:1 on a slate-900 card) and slate-600 in AreaTrend (2.6:1 on a console panel),
+    // left the dates barely legible. Light is unchanged.
+    axis: "#94a3b8",
   };
 }
 const tipStyle = (dark) => ({
@@ -258,7 +264,7 @@ export function AreaTrend({
   data, color = "#8b5cf6", height = 220, showX = false, valueFormatter = formatCount,
   name = "Value", labelName,
 }) {
-  const { dark } = useChartTheme();
+  const { dark, axis } = useChartTheme();
   const id = `at-${color.replace("#", "")}`;
   return (
     <div style={{ height }} className="w-full">
@@ -272,7 +278,7 @@ export function AreaTrend({
           </defs>
           <YAxis hide domain={["dataMin", "dataMax"]} />
           {showX && (
-            <XAxis dataKey="label" tickLine={false} axisLine={false} fontSize={11} minTickGap={28} stroke={dark ? "#475569" : "#94a3b8"} />
+            <XAxis dataKey="label" tickLine={false} axisLine={false} fontSize={11} minTickGap={28} stroke={axis} />
           )}
           {/* Kept inside the chart's box (recharts' default allowEscapeViewBox), so it flips to
               the other side of the cursor at the edges rather than being cut off by the panel. */}

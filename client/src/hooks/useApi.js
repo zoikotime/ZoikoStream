@@ -72,9 +72,15 @@ export default function useApi(fn) {
   // skeleton stayed up for good. A reload during a request is now remembered and run when
   // that request finishes, so exactly one request is ever in flight and the last one to
   // finish is the one that clears the flag.
-  const reload = useCallback(() => {
+  //
+  // reload({ keepError: true }) leaves the last failure in place until this request answers.
+  // It is for a page that keeps older data on screen beside its error while it retries
+  // (Support & Status marks that data stale): clearing the error as the retry starts
+  // presented the older data as current for as long as the retry ran. Without the option —
+  // and with the click event a button's onClick={reload} passes — nothing changes.
+  const reload = useCallback((options) => {
     setLoading(true);
-    setError(null);
+    if (!options?.keepError) setError(null);
     if (inFlight.current) {
       pending.current = true;
       return;

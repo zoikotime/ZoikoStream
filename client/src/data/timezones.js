@@ -151,15 +151,19 @@ export function isValidTimezone(zone) {
 export function parseDateParts(dateStr) {
   if (!dateStr || typeof dateStr !== "string") return null;
   const s = dateStr.trim();
+  // The year keeps its four digits: "0002-06-15" (what a date input holds while its year is
+  // being typed) must come back as itself, never "2-06-15", which no date input accepts.
+  const iso = (y, m, d) =>
+    `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
   if (isoMatch) {
     const [, y, m, d] = isoMatch.map(Number);
-    return { year: y, month: m, day: d, iso: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+    return { year: y, month: m, day: d, iso: iso(y, m, d) };
   }
   const dmyMatch = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(s);
   if (dmyMatch) {
     const [, d, m, y] = dmyMatch.map(Number);
-    return { year: y, month: m, day: d, iso: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+    return { year: y, month: m, day: d, iso: iso(y, m, d) };
   }
   return null;
 }

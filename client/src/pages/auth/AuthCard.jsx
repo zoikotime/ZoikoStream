@@ -14,8 +14,9 @@ import AuthTabs from "./AuthTabs";
 //   subtitle  one line under the title
 //   dense     tighter vertical rhythm (index.css .zk-auth-dense) for a long form
 //
-// Keep position:fixed UI (modals) as a SIBLING of this component, not a child: zk-fade-in
-// leaves a transform on this wrapper, which would become the modal's containing block.
+// Never render position:fixed UI (modals) as a child of this component: zk-fade-in leaves a
+// transform on this wrapper, which would become the modal's containing block. Being a sibling
+// is not enough either (layouts/AuthLayout): portal it to <body>, like VerificationSentModal.
 export default function AuthCard({ tabs = false, icon, title, subtitle, dense = false, className = "", children }) {
   return (
     <div className={cx("zk-fade-in flex flex-col", dense && "zk-auth-dense", className)}>

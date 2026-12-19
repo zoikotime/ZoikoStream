@@ -79,6 +79,19 @@ export async function startGoogleLink({ stepUpReference = null, returnTo = LINK_
   browser.redirect(data.authorization_url);
 }
 
+// The buttons stay busy once the tab leaves for Google, rather than flash idle on the way out.
+// If the person then presses Back, the browser may restore the page from its back/forward
+// cache exactly as it was left, busy button included, and they could not try again without a
+// reload. `pageshow` with `persisted` is that restore; `reset` puts the button back. Returns the
+// cleanup, for useEffect.
+export function onBackFromGoogle(reset) {
+  const handler = (event) => {
+    if (event.persisted) reset();
+  };
+  window.addEventListener("pageshow", handler);
+  return () => window.removeEventListener("pageshow", handler);
+}
+
 // Pure read — safe during render (StrictMode may call it twice). Returns null for anything
 // missing, malformed or older than the server's state lifetime.
 export function peekPendingSignIn() {

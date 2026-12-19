@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +60,14 @@ describe("Timezone and Schedule logic utilities", () => {
     expect(parseDateParts("2026-10-06")).toEqual({ year: 2026, month: 10, day: 6, iso: "2026-10-06" });
     expect(parseDateParts("06-10-2026")).toEqual({ year: 2026, month: 10, day: 6, iso: "2026-10-06" });
     expect(parseDateParts("invalid-date")).toBeNull();
+  });
+
+  it("keeps a four-digit year in iso, so a part-typed year round-trips", () => {
+    // What a date input holds while "2027" is being typed into its year.
+    for (const v of ["0002-06-15", "0020-06-15", "0202-06-15", "2027-06-15"]) {
+      expect(parseDateParts(v).iso).toBe(v);
+    }
+    expect(parseDateParts("15-06-0002").iso).toBe("0002-06-15");
   });
 
   it("converts Asia/Kolkata 15:56 to exact UTC independent of browser timezone", () => {
@@ -272,5 +280,78 @@ describe("CreateEventModal scheduling and validation flows", () => {
     // Resolve request
     resolvePost({ data: { id: "evt-dup-1", title: "Duplicate Test", status: "scheduled" } });
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+});
+
+// jsdom has no segmented date field, so these replay what Chromium actually reports while a
+// person types into one (measured in Edge: day 15, month 06, then the year digit by digit).
+describe("CreateEventModal date field keyboard entry", () => {
+  const dateField = () => dialog().querySelector('input[type="date"]');
+  // Chromium reports "" (and fires nothing) for a half-typed or impossible date, and flags it
+  // as validity.badInput; jsdom never sets that flag, so it is stood in for here.
+  const setBadInput = (el, bad) =>
+    Object.defineProperty(el, "validity", { configurable: true, get: () => ({ badInput: bad, valid: !bad }) });
+
+  it("keeps every value the browser reports while the year is typed, then schedules that date", async () => {
+    const user = userEvent.setup();
+    renderModal();
+    await user.type(screen.getByPlaceholderText(/q3 product launch/i), "Typed Date");
+
+    const futureYear = String(new Date().getFullYear() + 2);
+    const date = dateField();
+    // Year digits arrive one at a time, zero-padded by the browser: 0002, 0020, 0202, 2027.
+    for (let n = 1; n <= 4; n++) {
+      const v = `${futureYear.slice(0, n).padStart(4, "0")}-06-15`;
+      fireEvent.change(date, { target: { value: v } });
+      // Rewriting this to "2-06-15" is what blanked day and month in the browser.
+      expect(date).toHaveValue(v);
+    }
+
+    await user.type(dialog().querySelectorAll('input[type="time"]')[0], "10:00");
+    await user.click(screen.getByRole("button", { name: /schedule event/i }));
+
+    const [, payload] = vi.mocked(api.post).mock.calls[0];
+    expect(payload.start_time).toBe(`${futureYear}-06-15T10:00:00.000Z`);
+  });
+
+  it("caps the year at four digits", () => {
+    renderModal();
+    expect(dateField()).toHaveAttribute("max", "9999-12-31");
+  });
+
+  it("refuses a half-typed or impossible date (31-02) for both Schedule and Save Draft", async () => {
+    const user = userEvent.setup();
+    renderModal();
+    await user.type(screen.getByPlaceholderText(/q3 product launch/i), "Bad Date");
+
+    const date = dateField();
+    setBadInput(date, true);
+    fireEvent.keyUp(date, { key: "7" });
+
+    const schedule = screen.getByRole("button", { name: /schedule event/i });
+    expect(schedule).toBeDisabled();
+    expect(schedule).toHaveAttribute("title", "Enter a complete, valid date.");
+
+    await user.click(screen.getByRole("button", { name: /save draft/i }));
+    expect(notify.error).toHaveBeenCalledWith("Enter a complete, valid date.");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("allows a dateless draft again once the half-typed date is cleared", async () => {
+    const user = userEvent.setup();
+    renderModal();
+    await user.type(screen.getByPlaceholderText(/q3 product launch/i), "Cleared Date");
+
+    const date = dateField();
+    setBadInput(date, true);
+    fireEvent.keyUp(date, { key: "5" });
+    setBadInput(date, false);
+    fireEvent.keyUp(date, { key: "Backspace" });
+
+    await user.click(screen.getByRole("button", { name: /save draft/i }));
+    expect(notify.error).not.toHaveBeenCalled();
+    const [, payload] = vi.mocked(api.post).mock.calls[0];
+    expect(payload.status).toBe("draft");
+    expect(payload.start_time).toBeNull();
   });
 });
