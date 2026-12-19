@@ -1,6 +1,25 @@
 import { useEffect } from "react";
-import { isKnownActionType, renderable } from "./actionUtils";
+import { isExternalAction, isKnownActionType, renderable } from "./actionUtils";
 import { track } from "../guideAnalytics";
+
+// A real link for an allowlisted external destination (the official Terms of Service): the
+// browser opens it in a new tab, so the conversation stays put. onAction still runs, for the
+// click telemetry only — it navigates relative hrefs alone. Everything else stays a button.
+function ActionControl({ action, className, onAction, children }) {
+  if (isExternalAction(action)) {
+    return (
+      <a className={className} href={action.href} target="_blank" rel="noopener noreferrer" onClick={() => onAction(action)}>
+        {children}
+        <span className="zg-sr"> (opens in a new tab)</span>
+      </a>
+    );
+  }
+  return (
+    <button type="button" className={className} onClick={() => onAction(action)}>
+      {children}
+    </button>
+  );
+}
 
 // Unknown action types are never rendered or executed (API §8.3); each distinct one is
 // recorded once as telemetry so a server/client vocabulary drift is visible (type only).
@@ -27,22 +46,22 @@ export default function Actions({ actions = [], onAction, max = 2 }) {
     <div>
       <div className="zg-actions">
         {prominent.map((a, i) => (
-          <button
+          <ActionControl
             key={`${a.action_id}-${i}`}
-            type="button"
+            action={a}
             className={`zg-btn ${i === 0 ? "zg-btn--primary" : "zg-btn--secondary"}`}
-            onClick={() => onAction(a)}
+            onAction={onAction}
           >
             {a.label}
-          </button>
+          </ActionControl>
         ))}
       </div>
       {extra.length > 0 && (
         <div className="zg-links">
           {extra.map((a, i) => (
-            <button key={`${a.action_id}-x${i}`} type="button" className="zg-link" onClick={() => onAction(a)}>
+            <ActionControl key={`${a.action_id}-x${i}`} action={a} className="zg-link" onAction={onAction}>
               {a.label}
-            </button>
+            </ActionControl>
           ))}
         </div>
       )}

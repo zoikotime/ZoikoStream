@@ -155,6 +155,31 @@ describe("Google sign-in", () => {
     expect(screen.getByRole("button", { name: "Continue with Google" })).toBeEnabled();
     redirect.mockRestore();
   });
+
+  it("is usable again after Back from Google restores the page from the back/forward cache", async () => {
+    const pageshow = (persisted) => Object.defineProperty(new Event("pageshow"), "persisted", { value: persisted });
+    const redirect = vi.spyOn(googleAuth.browser, "redirect").mockImplementation(() => {});
+    vi.mocked(api.post).mockImplementation((url) =>
+      url === "/auth/google/start"
+        ? Promise.resolve({ data: { authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1", state: "st-1", code_verifier: "v".repeat(64) } })
+        : Promise.reject(new Error(`unexpected ${url}`)),
+    );
+    const user = userEvent.setup();
+    renderLogin();
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+    await waitFor(() => expect(redirect).toHaveBeenCalledTimes(1));
+    // On the way to Google the button stays busy, so it cannot be pressed twice.
+    expect(screen.getByRole("button", { name: "Redirecting to Google…" })).toBeDisabled();
+
+    act(() => { window.dispatchEvent(pageshow(false)); });          // an ordinary load: no change
+    expect(screen.getByRole("button", { name: "Redirecting to Google…" })).toBeDisabled();
+    act(() => { window.dispatchEvent(pageshow(true)); });           // restored by Back
+    const again = screen.getByRole("button", { name: "Continue with Google" });
+    expect(again).toBeEnabled();
+    await user.click(again);
+    await waitFor(() => expect(redirect).toHaveBeenCalledTimes(2));
+    redirect.mockRestore();
+  });
 });
 
 describe("client-side validation", () => {

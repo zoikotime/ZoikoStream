@@ -12,7 +12,7 @@ import api, { errMsg } from "../../api";
 import MemberPicker from "./MemberPicker";
 import { useAuth } from "../../auth/AuthContext";
 import { EVENT_CONSOLES } from "../../auth/destination";
-import { isValidTimezone, parseDateParts, zonedTimeToUtc, toZonedISO } from "../../data/timezones";
+import { isValidTimezone, zonedTimeToUtc, toZonedISO } from "../../data/timezones";
 
 // Category is free-form on the server (`EventCreate.category` is `str | None`, max_length=100
 // — no enum, no DB constraint), so this list is purely the UI's menu and can grow without a
@@ -68,6 +68,8 @@ const EMPTY = {
   recording_enabled: true,
 };
 
+const INVALID_DATE = "Enter a complete, valid date.";
+
 function Section({ title, children }) {
   return (
     <section className="border-b border-slate-100 py-5 first:pt-0 last:border-0 dark:border-slate-800">
@@ -119,6 +121,11 @@ export default function CreateEventModal({ open, onClose, onCreated }) {
   const [form, setForm] = useState(EMPTY);
   const [hostIds, setHostIds] = useState(() => new Set());
   const [saving, setSaving] = useState(null); // "draft" | "scheduled" | null
+  // A half-typed or impossible date (31-02-2027) leaves the input's value at "" with no
+  // change event, so the form would read it as "no date" and a draft would drop it silently.
+  // The browser flags that state as validity.badInput; it is read on every key, blur and change.
+  const [dateInvalid, setDateInvalid] = useState(false);
+  const syncDateValidity = (e) => setDateInvalid(!!e.currentTarget.validity?.badInput);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   // Category classifies the event and nothing more. It used to clear chat/polls/Q&A and force
   // visibility to private for Funeral / Memorial, mirroring a server-side clamp; both are
@@ -143,7 +150,9 @@ export default function CreateEventModal({ open, onClose, onCreated }) {
 
   const scheduleBlocker = !form.title.trim()
     ? "Add a title first"
-    : !form.date || !form.start
+    : dateInvalid
+      ? INVALID_DATE
+      : !form.date || !form.start
       ? "Select a start date and time."
       : !isValidTimezone(form.timezone)
         ? "Select a valid timezone."
@@ -154,6 +163,7 @@ export default function CreateEventModal({ open, onClose, onCreated }) {
 
   const close = () => {
     setForm(EMPTY);
+    setDateInvalid(false);
     setHostIds(new Set());
     onClose();
   };
@@ -161,6 +171,10 @@ export default function CreateEventModal({ open, onClose, onCreated }) {
   const submit = async (status) => {
     if (saving) return;
 
+    // Both paths: a draft must not quietly save without the date the organiser typed.
+    if (dateInvalid) {
+      return notify.error(INVALID_DATE);
+    }
     if (status === "scheduled") {
       if (!form.title.trim()) {
         return notify.error("Add a title first");
@@ -357,14 +371,23 @@ export default function CreateEventModal({ open, onClose, onCreated }) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <Label>Date</Label>
+              {/* The browser's value goes into state untouched. A native date input only ever
+                  reports "" or a canonical yyyy-mm-dd, and while the year is being typed that is
+                  "0002-…", "0020-…", "0202-…". Rewriting it (as this once did, to "2-…") made
+                  React write back a string the input rejects, which blanked day and month and
+                  sent every later digit into the year.
+                  max caps the year at four digits — the API cannot store a later one. */}
               <Input
                 variant="console"
                 type="date"
+                max="9999-12-31"
                 value={form.date}
                 onChange={(e) => {
-                  const parts = parseDateParts(e.target.value);
-                  set("date", parts ? parts.iso : e.target.value);
+                  set("date", e.target.value);
+                  syncDateValidity(e);
                 }}
+                onKeyUp={syncDateValidity}
+                onBlur={syncDateValidity}
               />
             </div>
             <div>

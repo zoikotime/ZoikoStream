@@ -4,7 +4,7 @@ import api, { errMsg } from "../../../api";
 import { ConsoleButton as Button } from "../../../ui/Button";
 import { notify } from "../../../ui/Toast";
 import useStepUp, { isStepUpRequired } from "../../auth/useStepUp";
-import { startGoogleLink } from "../../../pages/auth/googleAuth";
+import { onBackFromGoogle, startGoogleLink } from "../../../pages/auth/googleAuth";
 
 // Settings > Security: link or unlink the Google account this ZoikoStream account signs in with.
 //
@@ -39,6 +39,9 @@ export default function GoogleSignInSettings() {
       alive = false;
     };
   }, []);
+
+  // Back from Google without finishing the link: the button works again.
+  useEffect(() => onBackFromGoogle(() => setBusy(false)), []);
 
   const link = async () => {
     if (busy) return;

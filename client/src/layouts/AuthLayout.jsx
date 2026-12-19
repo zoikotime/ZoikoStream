@@ -24,16 +24,20 @@ import { IS_NATIVE } from "../platform";
 // The sign-in card is first in the DOM on every size, so keyboard and screen-reader users
 // reach the form before the marketing; on lg+ the hero is moved to the left column by CSS.
 //
-// The card wraps <Outlet />, and CreateOrganization renders a position:fixed modal from
-// there. So the card and its ancestors must never carry a transform, filter or
-// backdrop-filter (each would trap the modal inside them).
+// The card wraps <Outlet />, so a position:fixed modal rendered in place by a page would be
+// trapped: .zk-auth-side is `isolate`, a stacking context that the hero (a later sibling)
+// paints over whatever z-index the modal has. Pages portal modals to <body> instead, as
+// CreateOrganization's VerificationSentModal does.
 
-// Footer links. `to: null` = no page exists yet, so the label is plain text rather than a
-// link that 404s; give it a route here and it becomes a link with no other change.
+// Footer links. `to` is an app route or an absolute URL: <Link> renders an absolute URL as a
+// plain href that the browser follows in the same tab, with no router involvement. Terms and
+// Accessibility are the official pages on the public site (approved 2026-12-19) — the app has
+// no copy of either, and must not grow one. `to: null` = no page exists, so the label is plain
+// text rather than a link that 404s.
 const FOOTER_LINKS = [
   { label: "Privacy", to: "/privacy" },
-  { label: "Terms", to: null },
-  { label: "Accessibility", to: null },
+  { label: "Terms", to: "https://zoikostream.com/terms-of-service" },
+  { label: "Accessibility", to: "https://zoikostream.com/accessibility" },
   // The Guide is the help centre on the web; the native app does not ship it.
   { label: "Help", to: IS_NATIVE ? "/contact" : "/guide" },
 ];

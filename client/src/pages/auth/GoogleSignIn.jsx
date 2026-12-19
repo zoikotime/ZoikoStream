@@ -1,8 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { FiChevronRight, FiInfo } from "react-icons/fi";
 import { FcGoogle } from "react-icons/fc";
 import { errMsg } from "../../api";
-import { startGoogleSignIn } from "./googleAuth";
+import { onBackFromGoogle, startGoogleSignIn } from "./googleAuth";
 
 // "Continue with Google" — the login page's federated option (OpenID Connect + PKCE; the
 // flow is described in googleAuth.js and server/app/services/google_oauth.py).
@@ -15,6 +15,8 @@ export default function GoogleSignIn({ remember = false, from = null, className 
   const noticeId = useId();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState(null);
+  // Back from Google's account chooser: usable again, not stuck on "Redirecting to Google…".
+  useEffect(() => onBackFromGoogle(() => setPending(false)), []);
 
   const start = async () => {
     if (pending) return;

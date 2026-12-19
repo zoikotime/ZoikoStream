@@ -13,6 +13,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -122,6 +123,8 @@ def destinations(db: Session) -> dict[str, Destination]:
     for r in rows:
         if r.href_kind == "relative" and not _is_safe_relative(r.href_value):
             continue  # a malformed row is dropped, never rendered (Figma §14 "Broken CTA")
+        if r.href_kind == "external_allowlisted" and not _is_allowlisted_external(r.href_value):
+            continue  # same rule: an external href off the allowlist is never served
         href = r.href_value if r.href_kind != "none" else None
         result[r.destination_id] = Destination(r.destination_id, r.label, r.action_type, href)
     with _cache_lock:
@@ -166,6 +169,24 @@ def action_for(db: Session, destination_id: str, *, label: str | None = None) ->
 def _is_safe_relative(href: str | None) -> bool:
     return bool(href) and href.startswith("/") and not href.startswith("//") and \
         "\\" not in href and ":" not in href.split("?")[0]
+
+
+# Hosts an `external_allowlisted` destination may point at: the public ZoikoStream site, which
+# hosts the official Terms of Service. The client applies the same list
+# (client/src/guide/parts/actionUtils.js), so widening one without the other drops the CTA.
+EXTERNAL_HOSTS = frozenset({"zoikostream.com"})
+
+
+def _is_allowlisted_external(href: str | None) -> bool:
+    if not href or "\\" in href:
+        return False
+    try:
+        u = urlsplit(href)
+        port = u.port
+    except ValueError:
+        return False
+    return u.scheme == "https" and not u.username and not u.password and port is None \
+        and (u.hostname or "") in EXTERNAL_HOSTS
 
 
 def runtime_config(db: Session) -> dict[str, dict]:

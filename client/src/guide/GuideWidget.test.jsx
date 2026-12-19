@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import GuideWidget from "./GuideWidget";
 import { clearSession, parseSSE } from "./guideApi";
-import { renderable } from "./parts/actionUtils";
+import { isAllowedExternalHref, renderable } from "./parts/actionUtils";
+import Actions from "./parts/Actions";
 import { setGuideAnalyticsConsent } from "./guideAnalytics";
 
 const json = (body, status = 200, headers = {}) =>
@@ -312,6 +313,55 @@ describe("Guide API helpers", () => {
     expect(renderable({ type: "navigate", label: "x", href: "javascript:alert(1)" })).toBe(false);
     expect(renderable({ type: "delete_account", label: "x", href: "/x" })).toBe(false);
     expect(renderable({ type: "start_support_flow", label: "x" })).toBe(true);
+  });
+
+  it("admits an external href only for navigate, only https on the allowlisted host", () => {
+    const nav = (href) => renderable({ type: "navigate", label: "Terms of service", href });
+    expect(nav("https://zoikostream.com/terms-of-service")).toBe(true);
+    for (const href of [
+      "http://zoikostream.com/terms-of-service",      // not https
+      "https://evil.example/terms-of-service",        // another host
+      "https://zoikostream.com.evil.example/terms",   // look-alike host
+      "https://evil.example@zoikostream.com/terms",   // credentials
+      "https://zoikostream.com:8443/terms",           // non-default port
+      "//zoikostream.com/terms",                      // protocol-relative
+    ]) {
+      expect(nav(href)).toBe(false);
+      expect(isAllowedExternalHref(href)).toBe(false);
+    }
+    // Other action types keep the relative-only rule.
+    expect(renderable({ type: "open_help", label: "x", href: "https://zoikostream.com/x" })).toBe(false);
+  });
+});
+
+describe("Guide actions", () => {
+  const TERMS = { action_id: "terms", type: "navigate", label: "Terms of service", href: "https://zoikostream.com/terms-of-service" };
+  const PRIVACY = { action_id: "privacy-notice", type: "navigate", label: "Privacy notice", href: "/privacy" };
+
+  it("renders the Terms of service destination as a new-tab link to the official page", async () => {
+    const onAction = vi.fn();
+    render(<Actions actions={[TERMS, PRIVACY]} onAction={onAction} />);
+
+    // jsdom's accessible-name algorithm drops the space before the sr-only suffix; a browser keeps it.
+    const terms = screen.getByRole("link", { name: /^Terms of service\s*\(opens in a new tab\)$/ });
+    expect(terms).toHaveAttribute("href", "https://zoikostream.com/terms-of-service");
+    expect(terms).toHaveAttribute("target", "_blank");
+    expect(terms).toHaveAttribute("rel", "noopener noreferrer");
+    // Relative destinations are unchanged: still buttons that navigate in-app.
+    expect(screen.getByRole("button", { name: "Privacy notice" })).toBeInTheDocument();
+
+    // jsdom cannot open a tab; cancel the default so only the click handler runs.
+    const cancel = (e) => e.preventDefault();
+    window.addEventListener("click", cancel);
+    await userEvent.click(terms);
+    window.removeEventListener("click", cancel);
+    expect(onAction).toHaveBeenCalledWith(TERMS);
+  });
+
+  it("drops an external destination that is off the allowlist instead of linking to it", () => {
+    render(<Actions actions={[{ ...TERMS, href: "https://evil.example/terms-of-service" }]} onAction={vi.fn()} />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

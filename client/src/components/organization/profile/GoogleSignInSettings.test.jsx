@@ -1,6 +1,6 @@
 // Settings > Security > Google sign-in: linking needs a password step-up and goes to Google;
 // unlinking is confirmed inline; availability comes only from the server.
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../api", async (importOriginal) => {
@@ -88,6 +88,21 @@ describe("linking a Google account", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Link Google account/ }));
     await waitFor(() => expect(notify.error).toHaveBeenCalledWith("A Google account is already linked."));
     expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("works again after Back from Google restores the page from the back/forward cache", async () => {
+    const pageshow = (persisted) => Object.defineProperty(new Event("pageshow"), "persisted", { value: persisted });
+    unlinked();
+    vi.mocked(api.post).mockResolvedValue({ data: { authorization_url: GOOGLE_URL, state: "st-link", code_verifier: "v".repeat(64) } });
+    render(<GoogleSignInSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: /Link Google account/ }));
+    await waitFor(() => expect(redirect).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: /Link Google account/ })).toBeDisabled();
+
+    act(() => { window.dispatchEvent(pageshow(false)); });
+    expect(screen.getByRole("button", { name: /Link Google account/ })).toBeDisabled();
+    act(() => { window.dispatchEvent(pageshow(true)); });
+    expect(screen.getByRole("button", { name: /Link Google account/ })).toBeEnabled();
   });
 });
 

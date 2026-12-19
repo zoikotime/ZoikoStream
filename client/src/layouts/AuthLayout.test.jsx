@@ -50,6 +50,38 @@ describe("auth tabs", () => {
   });
 });
 
+describe("footer links", () => {
+  const footerNav = () => within(screen.getByRole("navigation", { name: "Legal and help" }));
+  const EXPECTED = [
+    ["Privacy", "/privacy"],
+    ["Terms", "https://zoikostream.com/terms-of-service"],
+    ["Accessibility", "https://zoikostream.com/accessibility"],
+    ["Help", "/guide"],
+  ];
+
+  // One shared footer, so every auth page gets the same four real links.
+  it.each(["/login", "/signup", "/forgot-password", "/verify-email"])(
+    "are all real links on %s, in order, to the approved destinations",
+    (path) => {
+      renderAt(path);
+      const links = footerNav().getAllByRole("link");
+      expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual(EXPECTED);
+      for (const a of links) {
+        expect(a.tagName).toBe("A");
+        // Same tab, like Privacy and Help always were.
+        expect(a).not.toHaveAttribute("target");
+      }
+    },
+  );
+
+  it("no longer renders Terms or Accessibility as inert text", () => {
+    renderAt("/login");
+    for (const label of ["Terms", "Accessibility"]) {
+      expect(footerNav().getByText(label).tagName).toBe("A");
+    }
+  });
+});
+
 describe("auth layout", () => {
   it("keeps exactly one page heading — the hero headline is not an <h1>", () => {
     renderAt("/login");

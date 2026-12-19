@@ -160,3 +160,59 @@ describe("unmounting", () => {
     expect(result.current.data).toBe(before);
   });
 });
+
+// Support & Status keeps its last good answer on screen, marked stale, after a failed refresh.
+// Clearing the error the moment a retry started headlined that old answer as current until the
+// retry answered; reload({ keepError: true }) leaves the failure standing until then.
+describe("reload({ keepError: true })", () => {
+  async function failedOnce() {
+    const { fn, calls } = controllable();
+    const hook = renderHook(() => useApi(fn));
+    await act(async () => calls[0].resolve({ v: 1 }));
+    act(() => hook.result.current.reload());
+    await act(async () => {
+      calls[1].reject(new Error("down"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(hook.result.current.error).toBeInstanceOf(Error));
+    return { ...hook, calls };
+  }
+
+  it("keeps the last failure while the retry runs, and clears it when the retry succeeds", async () => {
+    const { result, calls } = await failedOnce();
+
+    act(() => result.current.reload({ keepError: true }));
+    expect(result.current.loading).toBe(true);
+    expect(result.current.error).toBeInstanceOf(Error);
+    expect(result.current.data).toEqual({ v: 1 });
+
+    await act(async () => calls[2].resolve({ v: 2 }));
+    expect(result.current.error).toBeNull();
+    expect(result.current.data).toEqual({ v: 2 });
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("reports the new failure when the retry fails too", async () => {
+    const { result, calls } = await failedOnce();
+
+    act(() => result.current.reload({ keepError: true }));
+    const retryError = new Error("still down");
+    await act(async () => {
+      calls[2].reject(retryError);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.error).toBe(retryError);
+    expect(result.current.data).toEqual({ v: 1 });
+  });
+
+  it("is opt-in: a plain reload, or one handed a click event, still clears the error at once", async () => {
+    const { result } = await failedOnce();
+    act(() => result.current.reload());
+    expect(result.current.error).toBeNull();
+
+    const second = await failedOnce();
+    act(() => second.result.current.reload({ type: "click", target: null }));
+    expect(second.result.current.error).toBeNull();
+  });
+});
