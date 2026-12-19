@@ -154,6 +154,9 @@ CHAT = [
                    r"\b[\s\w!.,]{0,20}$")),
     ("identity", _rx(r"\bwho\s+are\s+you\b|\bwhat\s+are\s+you\b|\byour\s+name\b|"
                      r"\bare\s+you\s+(an?\s+)?(ai|bot|human|robot)\b")),
+    ("whoami", _rx(r"\bwho\s+am\s+i\b|\b(signed|logged)\s+in\s+as\b|\bwhich\s+account\b|"
+                   r"\bwhat('s|\s+is)\s+my\s+(role|account|name|login)\b|\bmy\s+role\b|"
+                   r"\bam\s+i\s+(an?\s+)?(admin|host|owner|super)\b")),
     ("capabilities", _rx(r"\bwhat\s+can\s+you\s+do\b|\bhow\s+can\s+you\s+help\b|"
                          r"\bwhat\s+do\s+you\s+do\b|^\s*help\s*[!?.]*$|\bwhat\s+can\s+i\s+ask\b")),
 ]
@@ -195,6 +198,14 @@ TOPICS: list[tuple[str, re.Pattern, int]] = [
     ("org.overview", _rx(r"\b(upcoming|overview|today|tomorrow|this\s+week|next\s+week|"
                          r"my\s+events|our\s+events|all\s+events|schedule[d]?)\b"), 2),
 ]
+# Counting or listing tenants, and listing events, are reads of their own: neither is analytics
+# nor an upcoming-events question.
+ORGANIZATIONS = _rx(r"\b(how\s+many|list|show|which|what|all|number\s+of)\b.{0,30}\b(organi[sz]ations|"
+                    r"orgs|tenants|customers|workspaces)\b|\bhow\s+many\s+organi[sz]ations?\b")
+EVENT_LIST = _rx(r"\b(what|which|list|show|all)\b.{0,25}\bevents?\b.{0,30}\b(do\s+(i|we)|does\s+"
+                 r"(my|our|the)|am\s+i|are\s+(we|there)|have|hosting|host|assigned|running|"
+                 r"managing|manage|created|own|exist)\b|\bhow\s+many\s+events\b|"
+                 r"\b(list|show)\s+(me\s+)?(all\s+)?(my\s+|our\s+)?events\b")
 UPCOMING_WORDS = _rx(r"\b(upcoming|schedule[d]?|next|tomorrow|today|this\s+week|next\s+week)\b")
 
 # "How many readiness checks passed?" is a readiness tally, not an audience-size question.
@@ -285,6 +296,10 @@ def classify(text: str) -> Intent:
 
     if LIVE_EVENTS.search(t):
         return Intent("read", "org.overview", tools=["org.overview"])
+    if ORGANIZATIONS.search(t) and not DEFINITIONAL.search(t):
+        return Intent("read", "platform.organizations", tools=["platform.organizations"])
+    if EVENT_LIST.search(t) and not UPCOMING_WORDS.search(t) and not DEFINITIONAL.search(t):
+        return Intent("read", "org.events", tools=["org.events"])
     if REGISTRATION_COUNT.search(t):
         return Intent("read", "event.access", tools=["event.access"])
     if RETENTION_POLICY.search(t):

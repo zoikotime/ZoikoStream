@@ -179,7 +179,11 @@ def suggestions_for_ctx(ctx: dict, actor: Actor) -> list[str]:
 
 
 def _chat(intent: Intent, event, ctx: dict, actor: Actor) -> Composed:
+    role = (actor.role or "member").replace("_", " ")
+    whoami = (f"You're signed in as {actor.user.full_name or actor.user.email} "
+              f"({actor.user.email}), role: {role}, in {actor.org.name}.")
     text = {
+        "whoami": whoami,
         "greeting": "Hello. " + ("What would you like to know about "
                                  f"{event.title}?" if event is not None else
                                  "What would you like to check?"),

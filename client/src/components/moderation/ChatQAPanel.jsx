@@ -252,7 +252,7 @@ export function ChatTab({ messages, typing, canModerate, send, currentIdentity =
         )}
       </div>
 
-      <div ref={scroller} onScroll={onScroll} className="relative flex-1 space-y-2 overflow-y-auto p-3">
+      <div ref={scroller} onScroll={onScroll} className="zk-guide-safe relative flex-1 space-y-2 overflow-y-auto p-3">
         {shown.map((m) => (
           <div
             key={m.id}
@@ -633,7 +633,7 @@ export function QATab({ questions, speakers, canModerate, send }) {
         />
       </div>
 
-      <div className="flex-1 space-y-2 overflow-y-auto p-3">
+      <div className="zk-guide-safe flex-1 space-y-2 overflow-y-auto p-3">
         {shown.map((q, i) => (
           <div
             key={q.id}

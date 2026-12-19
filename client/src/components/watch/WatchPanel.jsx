@@ -155,7 +155,7 @@ const Chat = memo(function Chat({ messages = [], typing = {}, send, connected, s
   return (
     <div className="flex h-full flex-col">
       <PinnedBanner pinned={pinned} dismissedId={dismissedPinId} onDismiss={setDismissedPinId} />
-      <div ref={scroller} className="zk-scroll-thin flex-1 space-y-1 overflow-y-auto pr-1">
+      <div ref={scroller} className="zk-guide-safe zk-scroll-thin flex-1 space-y-1 overflow-y-auto pr-1">
         {messages.map((m) => (
           <div
             key={m.id}
@@ -260,7 +260,7 @@ const Chat = memo(function Chat({ messages = [], typing = {}, send, connected, s
       <p className="h-4 truncate text-[11px] text-slate-400" aria-live="polite">
         {typists.length === 1 ? `${typists[0]} is typing…` : typists.length > 1 ? `${typists.length} people are typing…` : ""}
       </p>
-      <form onSubmit={submit} className="mt-2 flex items-center gap-2">
+      <form onSubmit={submit} data-guide-avoid="" className="mt-2 flex items-center gap-2">
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -309,7 +309,7 @@ const QA = memo(function QA({ questions = [], send, connected }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="zk-scroll-thin flex-1 space-y-2 overflow-y-auto pr-1">
+      <div className="zk-guide-safe zk-scroll-thin flex-1 space-y-2 overflow-y-auto pr-1">
         {sorted.map((q) => (
           <div
             key={q.id}
