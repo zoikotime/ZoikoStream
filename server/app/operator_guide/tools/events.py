@@ -8,9 +8,10 @@ planning GET writes) are bypassed in favour of the pure functions underneath the
 """
 from __future__ import annotations
 
+import uuid
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.audience import JoinDenial
@@ -70,10 +71,19 @@ def org_overview(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
     from .. import platform_scope
     if platform_scope.in_scope(actor, ctx.route):
         return platform_scope.overview(db, actor, ctx)
-    upcoming = org_svc.upcoming_events(db, actor.org_id, include_test=True, limit=8)
-    live = db.scalar(select(func.count(BroadcastSession.id)).where(
+    upcoming = org_svc.upcoming_events(db, actor.org_id, include_test=True, limit=40)
+    # Hosts see the events they created or are assigned to, never the whole tenant's list.
+    scoped, admin = _scoped_events(db, actor)
+    mine = None if admin else set(db.scalars(scoped.with_only_columns(Event.id)).all())
+    if mine is not None:
+        upcoming = [e for e in upcoming if uuid.UUID(str(e["id"])) in mine]
+    upcoming = upcoming[:8]
+    live_q = select(func.count(BroadcastSession.id)).where(
         BroadcastSession.org_id == actor.org_id,
-        BroadcastSession.status.in_(("live", "paused")))) or 0
+        BroadcastSession.status.in_(("live", "paused")))
+    if mine is not None:
+        live_q = live_q.where(BroadcastSession.event_id.in_(mine))
+    live = db.scalar(live_q) or 0
     src = Source(id="org:readiness", label="Upcoming-event readiness",
                  source_class="authoritative", owner="Readiness service", updated_at=now())
     state_map = {"passed": "ready", "conditional": "conditional", "blocked": "blocked",
@@ -89,15 +99,33 @@ def org_overview(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
         blocks.append(notice("warning", f"{len(needs)} upcoming event(s) need readiness "
                                         "attention: " + ", ".join(e["title"] for e in needs[:3]),
                              rule="Readiness service"))
-    live_titles = db.scalars(select(Event.title).join(
+    live_titles_q = select(Event.title).join(
         BroadcastSession, BroadcastSession.event_id == Event.id).where(
         BroadcastSession.org_id == actor.org_id,
-        BroadcastSession.status.in_(("live", "paused"))).distinct()).all()
+        BroadcastSession.status.in_(("live", "paused"))).distinct()
+    if mine is not None:
+        live_titles_q = live_titles_q.where(Event.id.in_(mine))
+    live_titles = db.scalars(live_titles_q).all()
     live_note = (f"Live now: {', '.join(t or 'Untitled event' for t in live_titles[:5])}. "
                  if live_titles else "")
-    summary = (live_note + f"You have {len(upcoming)} upcoming event(s)"
-               + (f"; {len(needs)} need readiness attention." if needs else
-                  " and none has an open readiness problem." if upcoming else "."))
+    setup = [e for e in upcoming if e.get("readiness_state") in ("not_started", "in_progress")]
+    summary = live_note + f"You have {len(upcoming)} upcoming event(s)"
+    if upcoming:
+        # Name them: "what is my next event?" and "anything this week?" are answered by the
+        # events themselves, not by a count.
+        listed = "; ".join(f"{e['title']} ({_fmt_when(e['start_time'], e.get('timezone'))})"
+                           for e in upcoming[:3])
+        summary += f": {listed}" + (f" and {len(upcoming) - 3} more" if len(upcoming) > 3 else "")
+        if needs:
+            summary += (f". {len(needs)} needs readiness attention." if len(needs) == 1
+                        else f". {len(needs)} need readiness attention.")
+        elif setup:
+            summary += (f". {len(setup)} still needs setup before it is ready." if len(setup) == 1
+                        else f". {len(setup)} still need setup before they are ready.")
+        else:
+            summary += ". None has an open readiness problem."
+    else:
+        summary += "."
     return ToolResult("org.overview", blocks, [src], summary=summary, facts={
         "upcoming": [{"title": e["title"], "start": iso(e["start_time"]),
                       "readiness": e.get("readiness_state"), "failing": e.get("failing", [])}
@@ -107,34 +135,101 @@ def org_overview(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
 
 # ── Event list ───────────────────────────────────────────────────────────────────────
 
-@register(id="org.events", title="Events", owner="Events service", risk="R0",
-          capability="event_analysis")
-def org_events(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
-    """The caller's events, newest first. Org admins see every event in the organization;
-    anyone else only events they created or are assigned to."""
+def _scoped_events(db: Session, actor: Actor):
+    """The caller's events: admins see every event of the organization; anyone else only events
+    they created or are assigned to. Deleted events never appear."""
     from app.models.event import EventAssignment
 
-    q = select(Event).where(Event.org_id == actor.org_id)
+    q = select(Event).where(Event.org_id == actor.org_id, Event.deleted_at.is_(None))
     admin = is_org_admin(actor.user)
     if not admin:
         assigned = select(EventAssignment.event_id).where(EventAssignment.user_id == actor.user.id)
         q = q.where((Event.created_by == actor.user.id) | (Event.id.in_(assigned)))
+    return q, admin
+
+
+# "show draft events", "list cancelled events": a status word narrows the event list.
+STATUS_FILTERS = {
+    "draft": ("draft",), "published": ("published",), "scheduled": ("scheduled",),
+    "cancelled": ("cancelled",), "archived": ("archived",), "armed": ("armed", "ready_to_arm"),
+}
+
+
+def _past_clause():
+    """An event is past once it ended, or its start time has gone by without it being on air.
+    Drafts with no start time are not "past": they never happened."""
+    return or_(Event.status == "ended",
+               and_(Event.start_time.isnot(None), Event.start_time < now(),
+                    Event.status.notin_(ON_AIR)))
+
+
+def latest_past_event(db: Session, actor: Actor):
+    q, _ = _scoped_events(db, actor)
+    return db.scalars(q.where(_past_clause()).order_by(
+        Event.start_time.desc().nullslast(), Event.created_at.desc()).limit(1)).first()
+
+
+@register(id="org.events", title="Events", owner="Events service", risk="R0",
+          capability="event_analysis")
+def org_events(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
+    """The caller's events, newest first. ``ctx.params["when"] == "past"`` narrows to events
+    that already happened (with ``limit``); otherwise the ten most recent of any kind."""
+    from .. import platform_scope
+    if platform_scope.in_scope(actor, ctx.route):
+        # Event lists are tenant content: a Super Admin's chat never lists another
+        # organization's events (platform_scope), and their own tenant is not "the platform".
+        src = Source(id="platform:events", label="Platform scope", source_class="authoritative",
+                     owner="Events service", updated_at=now())
+        text = ("Event lists belong to each organization, so Guide does not list them from the "
+                "Command Center. Use Live Events for what is on air and upcoming across the "
+                "platform, or ask about platform analytics, support and health.")
+        return ToolResult("org.events", [notice("info", text, rule="Platform scope")], [src],
+                          summary=text, actions=[nav("Open Live Events", "/admin/live-events")],
+                          facts={"scope": "platform", "listed": False})
+    past = ctx.params.get("when") == "past"
+    status = ctx.params.get("status") if ctx.params.get("status") in STATUS_FILTERS else None
+    limit = max(1, min(int(ctx.params.get("limit") or 10), 25)) if past else 10
+    q, admin = _scoped_events(db, actor)
+    if past:
+        q = q.where(_past_clause())
+    elif status:
+        q = q.where(Event.status.in_(STATUS_FILTERS[status]))
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     events = db.scalars(q.order_by(Event.start_time.desc().nullslast(),
-                                   Event.created_at.desc()).limit(10)).all()
+                                   Event.created_at.desc()).limit(limit)).all()
     src = Source(id="org:events", label="Events", source_class="authoritative",
                  owner="Events service", updated_at=now())
     rows = [row(e.title or "Untitled event", "info",
                 value=(e.status or "").replace("_", " ").title(),
                 detail=_fmt_when(e.start_time, e.timezone)) for e in events]
-    empty = "No events in your organization yet" if admin else "You have not been assigned any events"
+    if past:
+        empty = "No past events in your organization yet" if admin else "You have no past events"
+    elif status:
+        empty = f"No {status} events" + (" in your organization" if admin else " for you")
+    else:
+        empty = ("No events in your organization yet" if admin
+                 else "You have not been assigned any events")
     scope = "your organization" if admin else "you"
-    summary = (f"{total} event(s) for {scope}" + (f"; the {len(events)} most recent are listed."
-               if total > len(events) else ".")) if total else empty + "."
-    return ToolResult("org.events", [status_card("Events", rows or [row(empty, "info")], [src],
+    if not total:
+        summary = empty + "."
+    elif past:
+        listed = "; ".join(f"{e.title or 'Untitled event'} ({_fmt_when(e.start_time, e.timezone)}, "
+                           f"{(e.status or '').replace('_', ' ')})" for e in events)
+        head = (f"Your {len(events)} most recent past event(s)" if total > len(events) else
+                f"You have {total} past event(s)")
+        summary = f"{head}: {listed}."
+    else:
+        label = f"{status} event(s)" if status else "event(s)"
+        listed = "; ".join(f"{e.title or 'Untitled event'} ({(e.status or '').replace('_', ' ')}, "
+                           f"{_fmt_when(e.start_time, e.timezone)})" for e in events)
+        summary = f"{total} {label} for {scope}: {listed}" + (
+            f" — the {len(events)} most recent are listed." if total > len(events) else ".")
+    title = "Past events" if past else (f"{status.title()} events" if status else "Events")
+    return ToolResult("org.events", [status_card(title, rows or [row(empty, "info")], [src],
                                                  subtitle=f"{total} total")], [src],
                       summary=summary, actions=[nav("Open events", "/organization/events")],
-                      facts={"total": total, "scope": "organization" if admin else "assigned",
+                      facts={"total": total, "when": "past" if past else (status or "all"),
+                             "scope": "organization" if admin else "assigned",
                              "events": [{"title": e.title, "status": e.status,
                                          "start": iso(e.start_time)} for e in events]})
 
@@ -170,13 +265,20 @@ def event_summary(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
                       [src], summary=(
                           f"{ev.title or 'Untitled event'} is {ev.status.replace('_', ' ')}. "
                           f"Scheduled start: {_fmt_when(ev.start_time, ev.timezone)}. "
-                          f"Host: {hosts.get(ev.id) or 'no host assigned'}."),
+                          f"Host: {hosts.get(ev.id) or 'no host assigned'}. "
+                          f"Chat {'on' if ev.chat_enabled else 'off'}, "
+                          f"Q&A {'on' if ev.qa_enabled else 'off'}, "
+                          f"polls {'on' if ev.polls_enabled else 'off'}, "
+                          f"waiting room {'on' if ev.waiting_room_enabled else 'off'}, "
+                          f"recording {'enabled' if ev.recording_enabled else 'disabled'}."),
                       actions=[nav("Open event", event_href(actor, ev))],
                       mode="live" if ev.status in ON_AIR else "standard",
                       facts={"title": ev.title, "status": ev.status,
                              "start": iso(ev.start_time), "visibility": ev.visibility,
                              "host": hosts.get(ev.id), "recording": ev.recording_enabled,
-                             "registration_required": ev.registration_required})
+                             "registration_required": ev.registration_required,
+                             "chat": ev.chat_enabled, "qa": ev.qa_enabled,
+                             "polls": ev.polls_enabled, "waiting_room": ev.waiting_room_enabled})
 
 
 # ── Readiness ────────────────────────────────────────────────────────────────────────

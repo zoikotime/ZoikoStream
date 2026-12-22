@@ -205,7 +205,10 @@ class AnthropicProvider:
         except a.APITimeoutError:
             return ModelResult("timeout", release=self.release, latency_ms=_ms(started))
         except a.APIError as exc:
-            log.error("opguide model error: %s", type(exc).__name__)
+            body = getattr(exc, "body", None)
+            err = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
+            log.error("opguide model error: %s status=%s type=%s message=%s", type(exc).__name__,
+                      getattr(exc, "status_code", None), err.get("type"), str(err.get("message"))[:200])
             return ModelResult("error", release=self.release, latency_ms=_ms(started))
         if response.stop_reason == "refusal":
             return ModelResult("refused", release=self.release, latency_ms=_ms(started))

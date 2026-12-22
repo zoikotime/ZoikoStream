@@ -382,7 +382,8 @@ def _read(db, actor, ctx, intent: Intent, event, text: str,
         if tool.needs_event and event is None:
             continue
         policy.require_capability(db, actor, tool.capability)
-        result = run_tool(tool_id, db, actor, ToolContext(event=event, route=ctx.get("route", "")))
+        result = run_tool(tool_id, db, actor, ToolContext(event=event, route=ctx.get("route", ""),
+                                                  params=dict(intent.params)))
         out.tools.append(tool_id)
         out.blocks += result.blocks
         out.sources += result.sources
@@ -481,6 +482,11 @@ _ACTED = re.compile(r"(?i)\b(i|i've|i have|we|guide)\s+(have\s+|has\s+|just\s+)?
                     r"updated|resolved|restarted|switched|marked|set)\b|\bhas\s+been\s+(changed|"
                     r"fixed|resolved|restarted|published|deleted|enabled|disabled)\b")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+# A "why" that says the data is missing contradicts the deterministic answer above it, which was
+# built from the very same facts. It is noise at best and wrong at worst: dropped.
+_CONTRADICTS = re.compile(r"(?i)\b(?:not|isn'?t|aren'?t|n'?t)\s+(?:available|provided|included|"
+                          r"listed|shown|contain|mention|specif\w+)\b|\bno\s+mention\b|\bno\s+(?:data|information)\b|\bnot\s+in\s+the\s+"
+                          r"(?:provided\s+)?(?:data|facts)\b|\bunable\s+to\s+(?:determine|find)\b")
 _BRAND = re.compile(r"\b(?:Zoho\s*Stream|Zoiko\s+Stream|Zoikostream|ZOIKOSTREAM)\b")
 
 
@@ -501,7 +507,7 @@ def validate_explanation(text: str, facts: dict, answer: str) -> str | None:
     for n in _NUMBER.findall(text):
         if n not in grounded and n.replace(",", "") not in grounded:
             return None
-    if _restates(text, answer):
+    if _restates(text, answer) or _CONTRADICTS.search(text):
         return None
     return text
 

@@ -174,7 +174,12 @@ class AnthropicProvider:
             log.warning("guide model rate limited")
             return self._fail("error", profile, started)
         except a.APIStatusError as exc:
-            log.error("guide model API error status=%s request_id=%s", exc.status_code,
+            # The provider's error type and message carry no secret and are what tells a
+            # billing or quota problem ("credit balance is too low") from a malformed request.
+            body = exc.body if isinstance(getattr(exc, "body", None), dict) else {}
+            err = body.get("error") if isinstance(body.get("error"), dict) else {}
+            log.error("guide model API error status=%s type=%s message=%s request_id=%s",
+                      exc.status_code, err.get("type"), str(err.get("message"))[:200],
                       getattr(exc, "request_id", None))
             return self._fail("error", profile, started)
         except a.APIConnectionError:
