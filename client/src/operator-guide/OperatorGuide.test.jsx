@@ -74,7 +74,7 @@ function setup({ boot = BOOT, bootError = null } = {}) {
 
 async function openPanel(user) {
   await user.click(await screen.findByRole("button", { name: /open guide/i }));
-  return screen.findByRole("dialog", { name: "Guide" });
+  return screen.findByRole("dialog", { name: "Zoiko Stream Guide" });
 }
 
 beforeEach(() => {
@@ -109,7 +109,7 @@ describe("launcher and panel", () => {
     const launcher = await screen.findByRole("button", { name: /1 item need attention/i });
     expect(launcher).toHaveAttribute("aria-keyshortcuts", "Control+. Meta+.");
     await user.keyboard("{Control>}.{/Control}");
-    const panel = await screen.findByRole("dialog", { name: "Guide" });
+    const panel = await screen.findByRole("dialog", { name: "Zoiko Stream Guide" });
     expect(panel).toHaveAttribute("aria-modal", "false");
     expect(within(panel).getByText("Acme · Events")).toBeInTheDocument();
     await user.keyboard("{Escape}");
@@ -263,7 +263,7 @@ describe("inline Ask Guide entry points (§1.1, §5)", () => {
     render(<MemoryRouter><AskGuideButton question="Is this event ready?" eventId={OTHER.id} /></MemoryRouter>);
     await screen.findByRole("button", { name: /open guide/i });
     await user.click(screen.getByRole("button", { name: "Ask Guide" }));
-    await screen.findByRole("dialog", { name: "Guide" });
+    await screen.findByRole("dialog", { name: "Zoiko Stream Guide" });
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/operator-guide/messages",
       expect.objectContaining({ text: "Is this event ready?", event_id: OTHER.id })));
   });
@@ -272,7 +272,7 @@ describe("inline Ask Guide entry points (§1.1, §5)", () => {
     askGuide({ question: "Who can access this event?", eventId: OTHER.id, route: "/organization/events" });
     api.post.mockResolvedValueOnce({ data: READINESS });
     setup();
-    expect(await screen.findByRole("dialog", { name: "Guide" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Zoiko Stream Guide" })).toBeInTheDocument();
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/operator-guide/messages",
       expect.objectContaining({ text: "Who can access this event?", event_id: OTHER.id })));
     expect(window.__opguidePending).toBeUndefined();

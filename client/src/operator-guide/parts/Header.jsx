@@ -44,8 +44,16 @@ export default function Header({ titleId, context, view, setView, expanded, setE
     <header className="og-head">
       <div className="og-head-top">
         <div className="og-head-title">
-          <h2 id={titleId}>Guide</h2>
-          {context?.environment === "test" && <span className="og-badge og-tone-warn">Test environment</span>}
+          <span className="og-avatar" aria-hidden="true">
+            <img src="/zoiko-mark.png" alt="" />
+          </span>
+          <div className="og-ident">
+            <h2 id={titleId}>Zoiko Stream Guide</h2>
+            <p className="og-status" role="status">
+              <span className="og-dot" aria-hidden="true" />
+              {context?.environment === "test" ? "Online · Test environment" : "Online"}
+            </p>
+          </div>
         </div>
         <div className="og-head-tools">
           <button type="button" className="og-icon-btn" aria-label="New conversation" title="New conversation" onClick={onNew}>

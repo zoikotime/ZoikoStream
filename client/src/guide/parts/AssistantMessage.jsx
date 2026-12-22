@@ -1,3 +1,4 @@
+import { SpeakButton } from "../voice/VoiceUI";
 import { useCallback, useId, useState } from "react";
 import { AlertTriangle, Clock, ExternalLink, FileText, Info, ShieldAlert, ThumbsDown, ThumbsUp, WifiOff } from "lucide-react";
 import Actions from "./Actions";
@@ -241,7 +242,7 @@ function Clarification({ clarification, chosen, onChoose }) {
 
 // Assistant messages are clean reading blocks, not chat bubbles, with no avatar (Figma §7.2,
 // WF-03): a small "Guide" label, then the answer, its source and its actions.
-export default function AssistantMessage({ item, onAction, onResume, onSuggest, onClarify, onPatch = () => {} }) {
+export default function AssistantMessage({ item, voice, onAction, onResume, onSuggest, onClarify, onPatch = () => {} }) {
   const { msg, streaming, incomplete } = item;
   const boundary = BOUNDARY[msg.answer_class];
   const Icon = boundary?.icon;
@@ -282,6 +283,7 @@ export default function AssistantMessage({ item, onAction, onResume, onSuggest, 
       </div>
       {!streaming && !incomplete && (
         <>
+          <SpeakButton voice={voice} id={item.id} text={msg.text} />
           <Sources sources={msg.sources} onAction={onAction} />
           {msg.clarification && onClarify && (
             <Clarification

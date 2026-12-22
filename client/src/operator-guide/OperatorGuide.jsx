@@ -5,7 +5,7 @@
 // stays usable — Guide never blocks the console it is helping with.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Radio, Send } from "lucide-react";
+import { Info, Radio, Send } from "lucide-react";
 import useOperatorGuide from "./useOperatorGuide";
 import Header from "./parts/Header";
 import Home from "./parts/Home";
@@ -16,6 +16,8 @@ import Thinking from "./parts/Thinking";
 import { safeHref } from "./parts/links";
 import { OPEN_EVENT, takePendingAsk } from "./askGuide";
 import { useGuideLauncher } from "../guide/safeArea";
+import useVoice from "../guide/voice/useVoice";
+import { MicButton, VoiceStatus } from "../guide/voice/VoiceUI";
 import "./operator-guide.css";
 
 const MAX_CHARS = 2000;
@@ -114,6 +116,10 @@ export default function OperatorGuide({ route, routeEventId }) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) submit(e);
   };
 
+  // Voice: dictate a question; hear an answer by pressing the speaker under it (never
+  // automatic). Closing the panel stops both.
+  const voice = useVoice({ onTranscript: (text) => { if (!g.pending) g.send(text); }, active: open });
+
   const handlers = {
     ask, navigate: go, choose: g.choose, apply: g.runStructured, confirm: g.confirm, cancel: g.cancel,
   };
@@ -187,11 +193,11 @@ export default function OperatorGuide({ route, routeEventId }) {
             )}
             {view === "chat" && unavailable && <p className="og-unavailable" role="alert">{unavailable}</p>}
             {view === "chat" && !unavailable && (
-              <div className="og-thread" aria-label="Conversation">
+              <div className={`og-thread${g.messages.length === 0 ? " og-thread--home" : ""}`} aria-label="Conversation">
                 {g.messages.length === 0
                   ? <Home boot={g.boot} context={g.context} attention={g.attention} onAsk={ask} onNavigate={go} onOpenConversation={g.loadConversation} />
                   : g.messages.map((m) => (
-                    <Message key={m.id} message={m} handlers={handlers} pending={g.pending} isLast={m === lastGuide} />
+                    <Message key={m.id} message={m} voice={voice} handlers={handlers} pending={g.pending} isLast={m === lastGuide} />
                   ))}
                 {g.pending && <Thinking live={live} />}
                 {g.error && <p className="og-error" role="alert">{g.error}</p>}
@@ -201,22 +207,32 @@ export default function OperatorGuide({ route, routeEventId }) {
           </div>
 
           {view === "chat" && !unavailable && (
+            <div className="og-dock">
+            <VoiceStatus voice={voice} className="og-voice-status" />
             <form className="og-composer" onSubmit={submit}>
               <label htmlFor={inputId} className="og-sr">Ask Guide</label>
-              <textarea
-                id={inputId}
-                ref={inputRef}
-                rows={1}
-                value={draft}
-                maxLength={MAX_CHARS}
-                placeholder={g.context?.event ? `Ask about ${g.context.event.title}…` : "Ask about your events, audience or settings…"}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onComposerKey}
-              />
+              <div className="og-input">
+                <textarea
+                  id={inputId}
+                  ref={inputRef}
+                  rows={1}
+                  value={draft}
+                  maxLength={MAX_CHARS}
+                  placeholder={g.context?.event ? `Ask about ${g.context.event.title}…` : "Ask Zoiko Stream Guide anything…"}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={onComposerKey}
+                />
+                <MicButton voice={voice} className="og-mic" />
+              </div>
               <button type="submit" className="og-send" aria-label="Send" disabled={!draft.trim() || g.pending}>
-                <Send size={18} aria-hidden="true" />
+                <Send size={22} aria-hidden="true" />
               </button>
             </form>
+            <p className="og-disclaimer">
+              <Info size={15} aria-hidden="true" />
+              Guide uses your permissions, shows its sources and asks before changing anything. Critical live controls stay in the host console.
+            </p>
+            </div>
           )}
           {/* Screen readers hear each new answer once, without re-reading the thread. */}
           <p className="og-sr" aria-live="polite">{lastGuide?.payload?.answer || ""}</p>

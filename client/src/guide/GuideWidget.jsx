@@ -26,6 +26,8 @@ import { isActiveLead, leadTitle } from "./parts/leadUtils";
 import { NestedLayers, createLayerStack } from "./parts/nested";
 import { markPrivacyNoticeSeen, privacyNoticeSeen } from "./parts/privacyNotice";
 import GuidePage from "./GuidePage";
+import useVoice from "./voice/useVoice";
+import { MicButton, VoiceStatus } from "./voice/VoiceUI";
 
 // Canonical welcome (Conversation Flow §28). The server's session `welcome` is authoritative;
 // this is only the fallback if a session response ever omits it.
@@ -499,9 +501,8 @@ export default function GuideWidget({
   // The hook clears rateLimit when the server's Retry-After window has passed.
   const rlActive = !!state.rateLimit?.known;
 
-  const submit = (e) => {
-    e.preventDefault();
-    const text = draft;
+  // One path for typed and spoken messages.
+  const sendText = (text) => {
     if (!text.trim() || state.sending || rlActive || !online) return;
     setDraft("");
     setAtBottom(true);
@@ -511,6 +512,15 @@ export default function GuideWidget({
       if (r === "recover") setDraft((d) => d || text.trim());
     });
   };
+  const submit = (e) => {
+    e.preventDefault();
+    sendText(draft);
+  };
+
+  // Voice: dictate a message; hear a reply via the speaker under it (never automatic). Closing or
+  // minimising stops both. (In the
+  // overlay variant the full Guide page owns its own voice.)
+  const voice = useVoice({ onTranscript: sendText, active: open && !overlay });
 
   // Composer autogrow: 52 px -> 144 px control, then scroll inside (Figma §3.4).
   useEffect(() => {
@@ -610,6 +620,7 @@ export default function GuideWidget({
             request={overlayRequest}
             pageContextFor={getPageContext}
             mode={maximized ? "max" : "popup"}
+            voiceActive={open}
             onMinimize={() => closePanel()}
             onToggleMax={() => setMaximized((m) => !m)}
             onClose={() => {
@@ -822,6 +833,7 @@ export default function GuideWidget({
 
               {state.status === "ready" && (
                 <ConversationItems
+                  voice={voice}
                   g={g}
                   directRoutes={directRoutes}
                   online={online}
@@ -869,6 +881,7 @@ export default function GuideWidget({
             {state.status === "ready" && state.idleWarning && !state.rateLimit && (
               <IdleBanner warning={state.idleWarning} onStay={() => g.stayActive()} />
             )}
+            <VoiceStatus voice={voice} />
             <form onSubmit={submit}>
               <label htmlFor="zg-input" className="zg-sr">Ask Guide a question</label>
               <textarea
@@ -885,6 +898,7 @@ export default function GuideWidget({
                 }}
                 aria-describedby="zg-composer-hint"
               />
+              <MicButton voice={voice} />
               <button
                 type="submit"
                 className="zg-send"

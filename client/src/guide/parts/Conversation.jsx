@@ -157,7 +157,7 @@ export function ConfirmReplace({ pending, onConfirm, onKeep }) {
 // Every conversation item (user turns, answers, viewer flows, lead forms, notices) plus the
 // flow-switch confirmation, in order.
 export function ConversationItems({
-  g, directRoutes, online, rlActive, onAction, onResume, onQuick, onKeepFlow,
+  g, directRoutes, online, rlActive, onAction, onResume, onQuick, onKeepFlow, voice,
 }) {
   const { state } = g;
   return (
@@ -186,6 +186,7 @@ export function ConversationItems({
             <AssistantMessage
               key={item.id}
               item={item}
+              voice={voice}
               onAction={onAction}
               onResume={onResume}
               onSuggest={onQuick}
