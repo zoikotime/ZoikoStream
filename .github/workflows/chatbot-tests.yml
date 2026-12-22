@@ -207,7 +207,9 @@ jobs:
         run: |
           # Packages only the Guide uses (keep in sync with requirements.txt's Guide block).
           grep -E '^(anthropic|fastembed|pgvector|pyyaml)\b' requirements.txt > guide-requirements.txt
-          pip-audit -r guide-requirements.txt
+          # CVE-2026-137940 (pillow 13.0.0, pulled in transitively): no fixed release exists yet.
+          # TODO: remove this ignore once a patched pillow is published.
+          pip-audit -r guide-requirements.txt --ignore-vuln CVE-2026-137940
       - name: Dependency audit — all requirements, advisory
         continue-on-error: true
         run: pip-audit -r requirements.txt

@@ -2,7 +2,7 @@
 // if so, lazy-loads the widget once the page has rendered (Architecture §4: Guide must never
 // delay the page, sign-in or the player). Any failure — bundle, bootstrap, API down, kill
 // switch — renders nothing and the website carries on (PR-041, G4).
-import { Component, Suspense, lazy, useEffect, useState } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { guidePageFor } from "./pageContext";
@@ -67,7 +67,9 @@ export default function GuideMount() {
   const { pathname } = useLocation();
   const { user } = useAuth() || {};
   const idle = useAfterIdle();
-  const page = guidePageFor(pathname);
+  // Memoized on the path: a new object every render made the widget refetch the viewer's signed
+  // event context (and flicker its token) on any unrelated re-render.
+  const page = useMemo(() => guidePageFor(pathname), [pathname]);
   // "/" is the operator dashboard for a signed-in user (LandingOrDashboard): the public Guide
   // never appears inside an authenticated console.
   // /guide is Guide itself as a full page: the popup steps aside there (one conversation per

@@ -193,9 +193,11 @@ TOPICS: list[tuple[str, re.Pattern, int]] = [
                           r"endpoints?)\b"), 3),
     ("org.support", _rx(r"\b(support\s+(case|ticket)s?|my\s+(cases|tickets)|open\s+(cases|tickets)|"
                         r"support)\b"), 2),
-    ("platform.status", _rx(r"\b(status\s+page|platform\s+status|service\s+status|maintenance|"
-                            r"is\s+zoiko\s*stream\s+(down|up|ok)|zoiko\s*stream\s+(outage|down))\b"), 3),
+    ("platform.status", _rx(r"\b(status\s+page|platform\s+(status|health)|health\s+of\s+(the\s+)?"
+                            r"platform|service\s+status|maintenance|"
+                            r"is\s+zoiko\s*stream\s+(down|up|ok)|zoiko\s*stream\s+(outage|down))\b"), 5),
     ("org.overview", _rx(r"\b(upcoming|overview|today|tomorrow|this\s+week|next\s+week|"
+                         r"next\s+(?:event|session|webinar|meeting)s?|"
                          r"my\s+events|our\s+events|all\s+events|schedule[d]?)\b"), 2),
 ]
 # Counting or listing tenants, and listing events, are reads of their own: neither is analytics
@@ -206,6 +208,49 @@ EVENT_LIST = _rx(r"\b(what|which|list|show|all)\b.{0,25}\bevents?\b.{0,30}\b(do\
                  r"(my|our|the)|am\s+i|are\s+(we|there)|have|hosting|host|assigned|running|"
                  r"managing|manage|created|own|exist)\b|\bhow\s+many\s+events\b|"
                  r"\b(list|show)\s+(me\s+)?(all\s+)?(my\s+|our\s+)?events\b")
+# "What are my past 5 events?" / "when was my last event?" is a look back at events that already
+# happened — never the upcoming list, never documentation. Analytics and replay questions about
+# past events keep their own routes.
+_NUM_WORD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+             "eight": 8, "nine": 9, "ten": 10, "a": 1, "an": 1}
+_NUMBER = r"(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)"
+_EVENT_NOUN = r"(?:events?|sessions?|webinars?|meetings?)"
+PAST_EVENTS = _rx(
+    rf"\b(?:past|previous|prior|earlier|completed|finished|ended|old|historical|recent|latest|"
+    rf"last|most\s+recent)\s+(?:{_NUMBER}\s+)?(?:of\s+)?(?:(?:my|our|the)\s+)?(?:\w+\s+)?"
+    rf"{_EVENT_NOUN}\b|"
+    rf"\b{_EVENT_NOUN}\b.{{0,25}}\b(?:already\s+)?(?:ended|happened|finished|took\s+place|"
+    rf"completed|were\s+held|did\s+(?:i|we)\s+(?:host|have|run|hold|do))\b|"
+    rf"\bwhat\s+{_EVENT_NOUN}\s+did\s+(?:i|we)\b|\b(?:event|events)\s+history\b|"
+    rf"\bhistory\s+of\s+(?:my\s+|our\s+)?{_EVENT_NOUN}\b")
+PAST_EXCLUDE = _rx(r"\b(perform\w*|analytics|viewers?|audience|attendance|attended|watch\s*time|"
+                   r"engagement|metrics?|stats|statistics|replay|recordings?|vod|retention|"
+                   r"ready|readiness|incidents?)\b")
+_PAST_LIMIT = _rx(rf"\b(?:past|previous|prior|last|recent|latest|first)\s+({_NUMBER})\b|"
+                  rf"\b({_NUMBER})\s+(?:most\s+)?(?:past|previous|recent|latest|last)\b")
+_SINGULAR_LATEST = _rx(r"\b(?:last|latest|most\s+recent|previous)\s+(?:(?:my|our|the)\s+)?"
+                       r"(?:\w+\s+)?(?:event|session|webinar|meeting|show)\b")
+MAX_PAST_LIMIT = 25
+_FUTURE_WORDS = _rx(r"\b(upcoming|next|tomorrow|today|this\s+week|next\s+week)\b")
+# "show draft events", "list cancelled events", "how many scheduled events": a lifecycle status
+# narrows the event list. (Live and ended have their own routes: org.overview and past events.)
+_STATUS_WORDS = {"draft": "draft", "drafts": "draft", "published": "published",
+                 "scheduled": "scheduled", "cancelled": "cancelled", "canceled": "cancelled",
+                 "archived": "archived", "armed": "armed"}
+STATUS_EVENTS = _rx(r"\b(draft|drafts|published|scheduled|cancel+ed|archived|armed)\s+"
+                    r"(?:\w+\s+)?(?:events?|sessions?|webinars?|meetings?)\b")
+
+
+def past_event_limit(text: str) -> int:
+    """How many past events were asked for: "past 5 events" → 5, "my last event" → 1, else 5."""
+    m = _PAST_LIMIT.search(text)
+    if m:
+        raw = (m.group(1) or m.group(2)).lower()
+        n = int(raw) if raw.isdigit() else _NUM_WORD.get(raw, 5)
+        return max(1, min(n, MAX_PAST_LIMIT))
+    return 1 if _SINGULAR_LATEST.search(text) else 5
+
+
 UPCOMING_WORDS = _rx(r"\b(upcoming|schedule[d]?|next|tomorrow|today|this\s+week|next\s+week)\b")
 
 # "How many readiness checks passed?" is a readiness tally, not an audience-size question.
@@ -248,8 +293,8 @@ DEFINITIONAL = _rx(r"^\s*(what\s+(does|do|is|are)\b(?!.{0,40}\b(my|our|this|curr
                    r"how\s+(do|does|can|should)\s+(i|we|you|it)\b|explain\b|define\b|"
                    r"what('s|\s+is)\s+the\s+difference|why\s+(does|do|would|is)\b|"
                    r"how\s+(do|does)\b.{0,40}\bwork\b|what\s+does\b.{0,40}\bmean\b)")
-STATEFUL = _rx(r"\b(my|our|this|current(ly)?|now|right\s+now|today|is\s+(it|the\s+event)|"
-               r"are\s+we)\b")
+STATEFUL = _rx(r"\b(my|our|this|current(ly)?|now|right\s+now|today|tomorrow|next\s+week|"
+               r"is\s+(it|the\s+event)|are\s+we)\b")
 EVENT_TOOLS = {"event.readiness", "event.live", "event.incidents", "event.access",
                "event.replay", "event.planning", "event.summary"}
 
@@ -294,6 +339,14 @@ def classify(text: str) -> Intent:
     if EVENT_DETAIL.search(t):
         return Intent("read", "event.summary", tools=["event.summary"])
 
+    if PAST_EVENTS.search(t) and not PAST_EXCLUDE.search(t) and \
+            (not DEFINITIONAL.search(t) or STATEFUL.search(t)):
+        return Intent("read", "org.events", tools=["org.events"],
+                      params={"when": "past", "limit": past_event_limit(t)})
+    m = STATUS_EVENTS.search(t)
+    if m and not (DEFINITIONAL.search(t) and not STATEFUL.search(t)) and not _FUTURE_WORDS.search(t):
+        return Intent("read", "org.events", tools=["org.events"],
+                      params={"status": _STATUS_WORDS[m.group(1).lower()]})
     if LIVE_EVENTS.search(t):
         return Intent("read", "org.overview", tools=["org.overview"])
     if ORGANIZATIONS.search(t) and not DEFINITIONAL.search(t):

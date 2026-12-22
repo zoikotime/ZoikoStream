@@ -29,6 +29,7 @@ class ToolContext:
     event: object | None = None          # resolved, tenant-checked Event or None
     range_key: str = "30d"
     route: str = ""
+    params: dict = field(default_factory=dict)   # routing hints from the intent (e.g. past/limit)
 
 
 @dataclass

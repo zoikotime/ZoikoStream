@@ -1,0 +1,37 @@
+/* Voice controls for the Guide chats. Colours come from the host chat's tokens, with fallbacks. */
+.zv-mic, .zv-mute {
+  display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0;
+  border-radius: 999px; border: 1px solid var(--zs-guide-border, #D6DFE8);
+  background: var(--zs-guide-surface, #fff); color: var(--zs-guide-ink-2, #1E2A5A); cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.zv-mic svg, .zv-mute svg { width: 18px; height: 18px; }
+.zv-mic:hover, .zv-mute:hover { background: var(--zs-guide-subtle, #F4F7FA); }
+.zv-mic:focus-visible, .zv-mute:focus-visible { outline: 2px solid #6D28D9; outline-offset: 2px; }
+.zv-mic.listening {
+  background: #B23A48; border-color: #B23A48; color: #fff;
+  animation: zv-pulse 1.2s ease-out infinite;
+}
+@keyframes zv-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(178, 58, 72, 0.55); }
+  100% { box-shadow: 0 0 0 12px rgba(178, 58, 72, 0); }
+}
+.zv-status {
+  margin: 0; padding: 4px 12px; font-size: 13px; line-height: 18px;
+  color: var(--zs-guide-muted, #5E7288); min-height: 18px;
+}
+.zv-status[hidden] { display: none; }
+@media (max-width: 640px) { .zv-mic, .zv-mute { width: 44px; height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .zv-mic.listening { animation: none; } }
+
+/* Speaker button under a bot reply */
+.zv-speak {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; margin-top: 6px;
+  border-radius: 999px; border: 1px solid transparent; background: transparent; cursor: pointer;
+  color: var(--zs-guide-muted, #5E7288);
+}
+.zv-speak svg { width: 16px; height: 16px; }
+.zv-speak:hover { background: var(--zs-guide-subtle, #F4F7FA); color: var(--zs-guide-ink-2, #1E2A5A); }
+.zv-speak:focus-visible { outline: 2px solid #6D28D9; outline-offset: 2px; }
+.zv-speak.playing { color: #6D28D9; background: var(--zs-guide-subtle, #F4F7FA); }
+@media (max-width: 640px) { .zv-speak { width: 40px; height: 40px; } }

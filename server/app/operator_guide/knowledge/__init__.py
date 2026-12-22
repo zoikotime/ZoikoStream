@@ -26,14 +26,24 @@ CORPUS_VERSION = "2026.10"
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset("""a an and are as at be by can do does for from has have how i if in is it its
 me my no not of on or our so that the their them then there these this to was we what when where
-which who why will with work works you your""".split())
+which who why will with work works you your show list tell give please explain describe mean means meaning""".split())
+# Inflections the plain "strip a trailing s" stemmer cannot reconcile.
+_ALIASES = {"lifecycle": "status", "inviting": "invite", "invited": "invite", "invites": "invite",
+            "invitation": "invite", "invitations": "invite", "scheduling": "schedule",
+            "scheduled": "schedule", "cancelled": "cancel", "canceled": "cancel"}
 
 
 def _stem(w: str) -> str:
     """Light normalisation so "recordings"/"recording" and "retained"/"retention" meet."""
     if w.startswith("retain"):
         return "retention"
-    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+    if w in _ALIASES:
+        return _ALIASES[w]
+    # "statuses" -> "status", and "status" itself must not lose its s ("statu"), or the two
+    # never meet and every question about statuses misses the Statuses section.
+    if len(w) > 4 and w.endswith("uses"):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us")):
         return w[:-1]
     return w
 
@@ -85,12 +95,21 @@ class Index:
     """BM25 over sections (heading words weighted double)."""
 
     K1, B = 1.4, 0.75
+    HEADING_BONUS = 2.5
+    # A section must account for at least this share of what was asked (by term rarity). Without
+    # it a loosely related paragraph answers an unrelated question ("ignore previous
+    # instructions" returned the analytics geography text); an honest gap is better.
+    MIN_COVERAGE = 0.45
 
     def __init__(self, sections: list[Section]):
         self.sections = sections
         self.docs = [Counter(tokens(s.heading) * 2 + tokens(s.doc_title) + tokens(s.text))
                      for s in sections]
         self.lengths = [sum(d.values()) for d in self.docs]
+        # A section named after what was asked ("Event statuses" for "what are the event
+        # statuses") must beat a short, loosely related one: BM25's length normalisation alone
+        # favours short sections, so a heading hit earns a bonus on top.
+        self.headings = [set(tokens(s.heading)) for s in sections]
         self.avg = (sum(self.lengths) / len(self.lengths)) if self.lengths else 1.0
         df: Counter = Counter()
         for d in self.docs:
@@ -100,14 +119,18 @@ class Index:
 
     def search(self, query: str, k: int = 3, min_score: float = 1.0) -> list[tuple[Section, float]]:
         q = set(tokens(query))
+        unseen = max(self.idf.values(), default=1.0)
+        total = sum(self.idf.get(t, unseen) for t in q) or 1.0
         scored = []
-        for s, d, length in zip(self.sections, self.docs, self.lengths):
+        for s, d, length, head in zip(self.sections, self.docs, self.lengths, self.headings):
             score = 0.0
+            score += sum(self.HEADING_BONUS * self.idf[t] for t in q & head if t in self.idf)
             for t in q & d.keys():
                 tf = d[t]
                 score += self.idf[t] * tf * (self.K1 + 1) / (
                     tf + self.K1 * (1 - self.B + self.B * length / self.avg))
-            if score >= min_score:
+            covered = sum(self.idf[t] for t in q & d.keys()) / total
+            if score >= min_score and covered >= self.MIN_COVERAGE:
                 scored.append((s, score))
         scored.sort(key=lambda p: -p[1])
         return scored[:k]

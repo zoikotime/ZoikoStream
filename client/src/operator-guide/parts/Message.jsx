@@ -7,6 +7,7 @@ import { ArrowRight, ChevronDown, Lightbulb, Radio, RefreshCw, ThumbsDown, Thumb
 import Block, { TechnicalMeta } from "./Blocks";
 import { safeHref } from "./links";
 import { opGuide } from "../operatorGuideApi";
+import { SpeakButton } from "../../guide/voice/VoiceUI";
 
 const CLASS_TEXT = {
   authoritative: "Platform state",
@@ -73,7 +74,7 @@ function Feedback({ messageId }) {
   );
 }
 
-export default function Message({ message, handlers, pending, isLast }) {
+export default function Message({ message, voice, handlers, pending, isLast }) {
   if (message.role === "user") {
     return <div className="og-msg og-msg-user"><p>{message.text}</p></div>;
   }
@@ -93,6 +94,9 @@ export default function Message({ message, handlers, pending, isLast }) {
         <p className="og-live-tag"><Radio size={12} aria-hidden="true" /> Live Mode</p>
       )}
       <p className="og-answer">{p.answer ?? message.text}</p>
+      {!message.id?.startsWith?.("local-") && (
+        <SpeakButton voice={voice} id={message.id} text={p.answer ?? message.text} />
+      )}
       <TechnicalMeta technical={p.technical} />
       {(p.blocks || []).map((b, i) => (
         <Block key={`${b.type}-${b.id || i}`} block={b} handlers={handlers} disabled={pending} />

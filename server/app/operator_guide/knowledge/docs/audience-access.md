@@ -12,6 +12,9 @@ Every event has one visibility setting:
 - Private — only invited people, holders of a valid access link, or members of your organization can watch.
 Public and unlisted events always ask viewers to register before watching.
 
+## Making an event private, public or unlisted
+An event's audience access is public, unlisted or private. Open the event in the Organization console and change its access profile, or ask Guide to "make it private" (or public or unlisted) and confirm the change. Private events admit only invited people, holders of an access link and members of your organization.
+
 ## Registration
 Registration can be required, and a registration limit caps the number of sign-ups. When registrations reach the limit the event is at capacity and new registrations are refused.
 
