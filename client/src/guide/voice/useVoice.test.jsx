@@ -22,10 +22,10 @@ afterEach(() => {
 });
 
 describe("speech to text", () => {
-  it("configures one en-GB, single-shot recogniser and shows listening state", () => {
+  it("configures one en-IN, single-shot recogniser and shows listening state", () => {
     const { result } = renderHook(() => useVoice({ onTranscript: vi.fn() }));
     act(() => result.current.toggleMic());
-    expect(rec).toMatchObject({ lang: "en-GB", continuous: false, interimResults: false, maxAlternatives: 1 });
+    expect(rec).toMatchObject({ lang: "en-IN", continuous: false, interimResults: false, maxAlternatives: 1 });
     expect(result.current.listening).toBe(true);
     expect(result.current.status).toBe("🎙️ Listening… speak now");
   });

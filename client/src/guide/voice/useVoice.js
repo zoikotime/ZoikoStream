@@ -6,7 +6,7 @@
 //
 // `active` false (chat closed or minimised) cancels speech and stops the microphone.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { LANG, cancelSpeech, getRecognitionCtor, getSynth, pickVoice, speakText } from "./speech";
+import { RECOGNITION_LANG, cancelSpeech, getRecognitionCtor, getSynth, pickVoice, speakText } from "./speech";
 
 const MUTE_KEY = "zs.guide.voiceMuted";
 
@@ -105,7 +105,7 @@ export default function useVoice({ onTranscript, active = true } = {}) {
     const SR = getRecognitionCtor();
     if (!SR) return null;
     const rec = new SR();
-    rec.lang = LANG;
+    rec.lang = RECOGNITION_LANG;
     rec.continuous = false;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
