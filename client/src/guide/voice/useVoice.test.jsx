@@ -135,3 +135,27 @@ describe("useSpokenReplies", () => {
     expect(speak).not.toHaveBeenCalled();
   });
 });
+
+describe("interim results", () => {
+  it("sends one message per mic press, never the interim guesses", () => {
+    const onTranscript = vi.fn();
+    const { result } = renderHook(() => useVoice({ onTranscript }));
+    act(() => result.current.toggleMic());
+    act(() => rec.onstart?.());
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope" }], { isFinal: false })] }));
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope to jo" }], { isFinal: false })] }));
+    expect(onTranscript).not.toHaveBeenCalled();
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope to join an event" }], { isFinal: true })] }));
+    act(() => rec.onend());
+    expect(onTranscript).toHaveBeenCalledTimes(1);
+    expect(onTranscript).toHaveBeenCalledWith("Hope to join an event");
+  });
+  it("falls back to the last interim text if the session ends with no final", () => {
+    const onTranscript = vi.fn();
+    const { result } = renderHook(() => useVoice({ onTranscript }));
+    act(() => result.current.toggleMic());
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "show events" }], { isFinal: false })] }));
+    act(() => rec.onend());
+    expect(onTranscript).toHaveBeenCalledWith("show events");
+  });
+});
