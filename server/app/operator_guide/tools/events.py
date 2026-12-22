@@ -126,6 +126,11 @@ def org_overview(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
             summary += ". None has an open readiness problem."
     else:
         summary += "."
+        # Nothing ahead: point at the most recent event that already happened.
+        last = latest_past_event(db, actor)
+        if last is not None:
+            summary += (f" Your most recent past event is {last.title or 'Untitled event'}"
+                        f" ({_fmt_when(last.start_time, getattr(last, 'timezone', None))}).")
     return ToolResult("org.overview", blocks, [src], summary=summary, facts={
         "upcoming": [{"title": e["title"], "start": iso(e["start_time"]),
                       "readiness": e.get("readiness_state"), "failing": e.get("failing", [])}
