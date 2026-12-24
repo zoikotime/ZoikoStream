@@ -57,7 +57,7 @@ from ..models import (
     WebhookDelivery,
     WebhookEndpoint,
 )
-from ..crud.event import reporting_window_clause
+from ..crud.event import UPCOMING_STATUSES, reporting_window_clause
 from ..models.event import ON_AIR_STATUSES
 from . import admin as admin_svc
 from . import ops as ops_svc
@@ -1762,15 +1762,13 @@ def upcoming_events(db: Session, org_id, include_test: bool = True, limit: int =
     Super Admin console evaluates, so the two views can never disagree about whether an
     event is ready — then adds `readiness_state`, which distinguishes "nothing has been
     set up yet" from "set up and failing a gate"."""
-    ids = {str(e_id) for e_id in db.scalars(
-        select(Event.id).where(Event.org_id == org_id, Event.deleted_at.is_(None))
-    ).all()}
-    if not ids:
-        # Nothing to filter down to: skip the platform-wide readiness pass entirely.
-        return []
-    all_upcoming = ops_svc.event_readiness(db, include_test=include_test, limit=200,
-                                          high_impact_only=False)
-    mine = [e for e in all_upcoming if e["id"] in ids][:limit]
+    # This organization only, narrowed in SQL before the limit. It used to take the platform's
+    # next 200 events and keep this org's afterwards, so on a busy platform an org's own
+    # upcoming events could fall outside that page and read as "0 upcoming". The statuses are
+    # the Events page's "Upcoming" tab (published, scheduled, ready to arm, armed).
+    mine = ops_svc.event_readiness(db, include_test=include_test, limit=limit,
+                                   high_impact_only=False, org_id=org_id,
+                                   statuses=UPCOMING_STATUSES)
 
     for ev in mine:
         ev["readiness_state"] = _readiness_state(ev)

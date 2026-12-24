@@ -659,11 +659,11 @@ def _verdict(gates: list[dict]) -> str:
 
 
 def _upcoming_stmt(include_test: bool, high_impact_only: bool, horizon: timedelta | None,
-                   org_filter: "OrgFilter | None", test_ids):
+                   org_filter: "OrgFilter | None", test_ids, org_id=None, statuses=None):
     now = _now()
     stmt = select(Event).where(
         Event.deleted_at.is_(None),
-        Event.status.in_(("scheduled", "published")),
+        Event.status.in_(statuses or ("scheduled", "published")),
         Event.start_time.isnot(None),
         Event.start_time >= now,
     )
@@ -672,6 +672,8 @@ def _upcoming_stmt(include_test: bool, high_impact_only: bool, horizon: timedelt
     # a high-impact one pushed it out of the list entirely.
     if horizon is not None:
         stmt = stmt.where(Event.start_time < now + horizon)
+    if org_id is not None:
+        stmt = stmt.where(Event.org_id == org_id)
     if high_impact_only:
         stmt = stmt.where(Event.impact.in_(("high", "unrepeatable")))
     if not include_test and test_ids:
@@ -742,10 +744,16 @@ def readiness_many(db: Session, events) -> dict:
 
 def event_readiness(db: Session, include_test: bool, limit: int = 8,
                     high_impact_only: bool = True, *, horizon: timedelta | None = None,
-                    org_filter: "OrgFilter | None" = None) -> list[dict]:
-    """Upcoming events with a readiness verdict computed from their real configuration."""
+                    org_filter: "OrgFilter | None" = None, org_id=None,
+                    statuses: tuple[str, ...] | None = None) -> list[dict]:
+    """Upcoming events with a readiness verdict computed from their real configuration.
+
+    ``org_id`` narrows to one organization IN SQL, before the limit (filtering a platform-wide
+    page afterwards loses an organization's events once other tenants fill it); ``statuses``
+    overrides the default scheduled/published pair."""
     test_ids = [] if include_test else _test_org_ids(db)
-    stmt = _upcoming_stmt(include_test, high_impact_only, horizon, org_filter, test_ids)
+    stmt = _upcoming_stmt(include_test, high_impact_only, horizon, org_filter, test_ids,
+                          org_id=org_id, statuses=statuses)
     events = list(db.scalars(stmt.order_by(Event.start_time).limit(limit)).all())
     if not events:
         return []
