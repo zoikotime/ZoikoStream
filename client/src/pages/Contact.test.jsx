@@ -17,6 +17,9 @@ vi.mock("../api", () => ({
   errMsg: (e) => e?.message ?? "Something went wrong.",
 }));
 
+const session = vi.hoisted(() => ({ value: null }));
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => session.value }));
+
 import api from "../api";
 import Contact from "./Contact";
 
@@ -43,6 +46,7 @@ let hrefSetter;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  session.value = { user: null, loading: false };
   api.post.mockResolvedValue({ data: { received: true } });
   // Detect ANY attempt to navigate the browser away, however it is spelled.
   assignSpy = vi.fn();
@@ -248,5 +252,29 @@ describe("Contact form", () => {
   it("shows no plan text on a plain visit", () => {
     renderAt("/contact");
     expect(screen.getByLabelText(/how can we help/i).value).not.toContain("Requested plan");
+  });
+});
+
+// Dec 23 report #8: "Already have an account? Sign in" was shown to someone already signed in.
+describe("the account line", () => {
+  it("offers sign-in to a visitor", () => {
+    renderAt();
+    expect(screen.getByText(/already have an account/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
+
+  it.each([["org_admin", "/organization/dashboard"], ["super_admin", "/admin/dashboard"]])(
+    "takes a signed-in %s to their own dashboard instead", (role, home) => {
+      session.value = { user: { id: "u1", role }, loading: false };
+      renderAt();
+      expect(screen.queryByText(/already have an account/i)).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Go to your dashboard" })).toHaveAttribute("href", home);
+    });
+
+  it("says nothing while the session is still being checked", () => {
+    session.value = { user: null, loading: true };
+    renderAt();
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
   });
 });

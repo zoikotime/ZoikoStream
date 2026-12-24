@@ -465,9 +465,13 @@ def supersede_open_quotes(db: Session, event_id, except_quote_id=None) -> None:
 def get_current_order(db: Session, event_id) -> EventOrder | None:
     """The one order version considered "effective" for the event right now (billing
     invariant #1) — prefers active, then accepted, then the most recent of anything else."""
-    orders = db.scalars(
+    return _effective_order(db.scalars(
         select(EventOrder).where(EventOrder.event_id == event_id).order_by(EventOrder.order_version.desc())
-    ).all()
+    ).all())
+
+
+def _effective_order(orders: list[EventOrder]) -> EventOrder | None:
+    """The rule itself, over one event's orders, newest version first."""
     if not orders:
         return None
     for wanted in ("active", "accepted", "pending_acceptance", "draft"):
@@ -1355,7 +1359,8 @@ def expire_stale_soft_holds(db: Session, *, actor: User | None = None) -> int:
 AUDIENCE_CAPACITY_RESOURCE = "audience_capacity"
 
 
-def envelope_capacity_block_reason(db: Session, event: Event) -> str | None:
+def envelope_capacity_block_reason(db: Session, event: Event,
+                                   rows: "ReadinessRows | None" = None) -> str | None:
     """Why this event fails the audience-capacity gate, or None if it passes.
 
     Fails closed in two distinct ways, which the caller surfaces verbatim so an operator can
@@ -1374,7 +1379,7 @@ def envelope_capacity_block_reason(db: Session, event: Event) -> str | None:
     if not event.expected_audience:
         return None
 
-    approved = db.scalar(
+    approved = AUDIENCE_CAPACITY_RESOURCE in rows.reserved(event.id) if rows else db.scalar(
         select(CapacityReservation.id).where(
             CapacityReservation.event_id == event.id,
             CapacityReservation.resource_type == AUDIENCE_CAPACITY_RESOURCE,
@@ -1384,7 +1389,7 @@ def envelope_capacity_block_reason(db: Session, event: Event) -> str | None:
     if approved:
         return None
 
-    envelope = platform_settings.audience_capacity_envelope(db)
+    envelope = rows.audience_envelope if rows else platform_settings.audience_capacity_envelope(db)
     if envelope is None:
         return (
             f"expected audience ({event.expected_audience}) cannot be qualified — no approved "
@@ -1421,14 +1426,15 @@ def approve_audience_capacity(db: Session, event: Event, actor: User) -> Capacit
     return reservation
 
 
-def capacity_confirmed(db: Session, event: Event) -> bool:
+def capacity_confirmed(db: Session, event: Event, rows: "ReadinessRows | None" = None) -> bool:
     """CONFIRMED requires HARD_RESERVED for every resource type the service profile
     requires (doc C3). With no profile attached, capacity is trivially satisfied (R0 self-
     service has no mandatory resource types in this scaffold)."""
     if event.service_profile_id is None:
         return True
     required: list[str] = []
-    profile = db.get(ServiceProfile, event.service_profile_id)
+    profile = (rows.profiles.get(event.service_profile_id) if rows
+               else db.get(ServiceProfile, event.service_profile_id))
     if profile is None:
         return True
     if profile.requires_backup_contribution:
@@ -1439,7 +1445,7 @@ def capacity_confirmed(db: Session, event: Event) -> bool:
         required.append("reserved_capacity")
     if not required:
         return True
-    reserved_types = {
+    reserved_types = rows.reserved(event.id) if rows else {
         r.resource_type for r in db.scalars(
             select(CapacityReservation).where(
                 CapacityReservation.event_id == event.id, CapacityReservation.state == "hard_reserved",
@@ -1480,8 +1486,13 @@ def active_exception(db: Session, *, exception_type: str, order_id=None, event_i
         stmt = stmt.where(CommercialException.event_order_id == order_id)
     if event_id is not None:
         stmt = stmt.where(CommercialException.event_id == event_id)
+    return _in_force(db.scalars(stmt).all(), gate)
+
+
+def _in_force(candidates: list[CommercialException], gate: str | None) -> CommercialException | None:
+    """The first of these approved exceptions that still applies to `gate`."""
     now = datetime.now(timezone.utc)
-    for candidate in db.scalars(stmt).all():
+    for candidate in candidates:
         if candidate.expiry_at is not None and candidate.expiry_at < now:
             continue  # expired: no longer overrides anything
         if gate and candidate.overridden_gate and candidate.overridden_gate != gate:
@@ -1490,7 +1501,16 @@ def active_exception(db: Session, *, exception_type: str, order_id=None, event_i
     return None
 
 
-def financial_readiness_state(db: Session, order: EventOrder) -> str:
+def _financial_hold_override(db: Session, order: EventOrder,
+                             rows: "ReadinessRows | None" = None) -> CommercialException | None:
+    if rows:
+        return _in_force(rows.hold_overrides.get(order.id, []), "financial_readiness")
+    return active_exception(db, exception_type="financial_hold_override",
+                            order_id=order.id, gate="financial_readiness")
+
+
+def financial_readiness_state(db: Session, order: EventOrder,
+                              rows: "ReadinessRows | None" = None) -> str:
     """NOT_DUE -> DUE -> SATISFIED | FINANCIAL_HOLD | APPROVED_EXCEPTION (doc Section 28).
     An order with no required-before-ready schedule rows is trivially satisfied.
 
@@ -1500,18 +1520,18 @@ def financial_readiness_state(db: Session, order: EventOrder) -> str:
     the earlier version checked neither expiry nor gate scope, and checked for an exception
     before deciding whether the order was even in hold.
     """
-    required = [s for s in list_payment_schedules(db, order.id) if s.required_before_ready]
+    schedules = rows.schedules.get(order.id, []) if rows else list_payment_schedules(db, order.id)
+    required = [s for s in schedules if s.required_before_ready]
     if not required:
         return "satisfied"
     now = datetime.now(timezone.utc)
-    captured = _captured_amount(db, order.id)
+    captured = rows.captured(order.id) if rows else _captured_amount(db, order.id)
     total_required = sum((s.amount for s in required), Decimal(0))
     if captured >= total_required:
         return "satisfied"
     overdue = any(s.due_at and s.due_at < now for s in required)
     blocked_state = "financial_hold" if overdue else "due"
-    exception = active_exception(db, exception_type="financial_hold_override",
-                                 order_id=order.id, gate="financial_readiness")
+    exception = _financial_hold_override(db, order, rows)
     return "approved_exception" if exception is not None else blocked_state
 
 
@@ -1673,25 +1693,29 @@ def order_settlement(db: Session, order_id) -> dict:
                           exceed; it is NOT `net`, because a credit was never cash and cannot
                           be handed back.
     """
-    gross = sum((
-        p.amount for p in db.scalars(
+    return _net_settlement(
+        db.scalars(
             select(Payment).where(
                 Payment.event_order_id == order_id,
                 Payment.state.in_(COLLECTED_PAYMENT_STATES),
             )
-        ).all()
-    ), Decimal(0))
-    remedies = db.scalars(
-        select(RefundCredit).where(
-            RefundCredit.event_order_id == order_id,
-            RefundCredit.status == "executed",
-        )
-    ).all()
+        ).all(),
+        db.scalars(
+            select(RefundCredit).where(
+                RefundCredit.event_order_id == order_id,
+                RefundCredit.status == "executed",
+            )
+        ).all())
+
+
+def _net_settlement(payments: list[Payment], remedies: list[RefundCredit]) -> dict:
+    """order_settlement's arithmetic, over one order's collected payments and remedies."""
+    gross = sum((p.amount for p in payments), Decimal(0))
     # `status == "executed"` is re-checked here, not just in the WHERE clause above. The rule
     # that an unexecuted remedy must not reduce collected money is the whole correctness
-    # property of this function, and keeping it visible at the point of summation means it can
-    # be asserted without a database — a filter that lives only in SQL is a filter nothing can
-    # test in isolation.
+    # property of this calculation, and keeping it visible at the point of summation means it
+    # can be asserted without a database — a filter that lives only in SQL is a filter nothing
+    # can test in isolation.
     executed = [r for r in remedies if r.status == "executed"]
     refunded = sum((r.amount for r in executed if r.type == "refund"), Decimal(0))
     credited = sum((r.amount for r in executed if r.type in ("credit", "fee_waiver")), Decimal(0))
@@ -3976,6 +4000,76 @@ def dual_recording_required(db: Session, event: Event) -> bool:
     return bool(profile and profile.requires_dual_recording)
 
 
+def event_speakers(db: Session, event_ids: list) -> dict:
+    """event_id -> [(display name, ContributorSession or None)], in one query."""
+    if not event_ids:
+        return {}
+    out: dict = {}
+    for event_id, full_name, email, session in db.execute(
+        select(EventAssignment.event_id, User.full_name, User.email, ContributorSession)
+        .join(User, User.id == EventAssignment.user_id)
+        .outerjoin(ContributorSession, (ContributorSession.event_id == EventAssignment.event_id)
+                   & (ContributorSession.user_id == EventAssignment.user_id))
+        .where(EventAssignment.event_id.in_(event_ids), EventAssignment.role == "speaker")
+        .order_by(User.full_name, User.email)
+    ).all():
+        out.setdefault(event_id, []).append((full_name or email, session))
+    return out
+
+
+class ReadinessRows:
+    """Every row evaluate_readiness reads, loaded once for a whole list of events.
+
+    A page of commercial events used to cost five or more queries per event. The number here is
+    fixed however many events there are. Only the reading moves: the rules stay in
+    evaluate_readiness and the functions it calls, which take their rows from here when given
+    one and query for a single event when not, so a list and the go-live gate can't disagree.
+
+    Rows are keyed by event or order id and only ever looked up by it, so one event (or
+    organization) can't see another's. A snapshot for reading; never keep one across a write."""
+
+    def __init__(self, db: Session, events: list[Event], speakers: dict | None = None):
+        ids = [e.id for e in events]
+
+        def grouped(model, key, keys, *where, order_by=None) -> dict:
+            keys = [k for k in keys if k is not None]
+            if not keys:
+                return {}
+            out: dict = {}
+            for row in db.scalars(select(model).where(key.in_(keys), *where).order_by(order_by)).all():
+                out.setdefault(getattr(row, key.key), []).append(row)
+            return out
+
+        self.speakers = event_speakers(db, ids) if speakers is None else speakers
+        self.profiles = {pid: rows[0] for pid, rows in grouped(
+            ServiceProfile, ServiceProfile.id, {e.service_profile_id for e in events}).items()}
+        self.checks = grouped(ReadinessCheck, ReadinessCheck.event_id, ids,
+                              order_by=ReadinessCheck.created_at)
+        self._reservations = grouped(CapacityReservation, CapacityReservation.event_id, ids,
+                                     CapacityReservation.state == "hard_reserved")
+        self.orders = {event_id: _effective_order(rows) for event_id, rows in grouped(
+            EventOrder, EventOrder.event_id, ids, order_by=EventOrder.order_version.desc()).items()}
+
+        order_ids = [o.id for o in self.orders.values()]
+        self.schedules = grouped(PaymentSchedule, PaymentSchedule.event_order_id, order_ids)
+        self._payments = grouped(Payment, Payment.event_order_id, order_ids,
+                                 Payment.state.in_(COLLECTED_PAYMENT_STATES))
+        self._remedies = grouped(RefundCredit, RefundCredit.event_order_id, order_ids,
+                                 RefundCredit.status == "executed")
+        self.hold_overrides = grouped(CommercialException, CommercialException.event_order_id, order_ids,
+                                      CommercialException.exception_type == "financial_hold_override",
+                                      CommercialException.status == "approved")
+
+        self.audience_envelope = platform_settings.audience_capacity_envelope(db)
+        self.require_media_plane = platform_settings.require_media_plane(db)
+
+    def reserved(self, event_id) -> set:
+        return {r.resource_type for r in self._reservations.get(event_id, [])}
+
+    def captured(self, order_id) -> Decimal:
+        return _net_settlement(self._payments.get(order_id, []), self._remedies.get(order_id, []))["net"]
+
+
 def contributor_readiness_reasons(rows: list[tuple[str, ContributorSession | None]]) -> list[str]:
     """BRD Section 12: "remote contributors: invitation, consent, preflight, return feed,
     role, and rehearsal complete" is a non-waivable arming blocker for ANY event with an
@@ -3996,7 +4090,8 @@ def contributor_readiness_reasons(rows: list[tuple[str, ContributorSession | Non
     return reasons
 
 
-def technical_readiness_reasons(db: Session, event: Event) -> list[str]:
+def technical_readiness_reasons(db: Session, event: Event,
+                                rows: "ReadinessRows | None" = None) -> list[str]:
     """Required delivery infrastructure (doc I3 "configuration ... contribution ... recording").
 
     Exactly ONE check: the media plane must be configured. Without LiveKit credentials there is
@@ -4018,7 +4113,7 @@ def technical_readiness_reasons(db: Session, event: Event) -> list[str]:
     """
     if event.billing_classification != "commercial":
         return []
-    if not platform_settings.require_media_plane(db):
+    if not (rows.require_media_plane if rows else platform_settings.require_media_plane(db)):
         return []
     from ..services import livekit
     if not livekit.configured():
@@ -4029,15 +4124,21 @@ def technical_readiness_reasons(db: Session, event: Event) -> list[str]:
     return []
 
 
-def evaluate_readiness(db: Session, event: Event, order: EventOrder | None) -> dict:
+def evaluate_readiness(db: Session, event: Event, order: EventOrder | None,
+                       rows: ReadinessRows | None = None) -> dict:
     """doc I3: READY is computed from payment/credit, capacity, configuration, rehearsal/
-    checks, contribution, recording, access and command evidence — never one flag."""
+    checks, contribution, recording, access and command evidence — never one flag.
+
+    `rows`: the same data already loaded for a whole list of events (ReadinessRows)."""
     reasons: list[str] = []
-    profile = db.get(ServiceProfile, event.service_profile_id) if event.service_profile_id else None
+    profile = None
+    if event.service_profile_id:
+        profile = (rows.profiles.get(event.service_profile_id) if rows
+                   else db.get(ServiceProfile, event.service_profile_id))
     required_codes = required_readiness_checks(profile)
 
     latest_by_code: dict[str, ReadinessCheck] = {}
-    for check in db.scalars(
+    for check in rows.checks.get(event.id, []) if rows else db.scalars(
         select(ReadinessCheck).where(ReadinessCheck.event_id == event.id).order_by(ReadinessCheck.created_at)
     ).all():
         latest_by_code[check.check_code] = check
@@ -4047,20 +4148,8 @@ def evaluate_readiness(db: Session, event: Event, order: EventOrder | None) -> d
         if check is None or check.status not in ("pass", "conditional_pass"):
             reasons.append(f"readiness check '{code}' has not passed")
 
-    speaker_rows = db.execute(
-        select(EventAssignment.user_id, User.full_name, User.email)
-        .join(User, User.id == EventAssignment.user_id)
-        .where(EventAssignment.event_id == event.id, EventAssignment.role == "speaker")
-    ).all()
-    if speaker_rows:
-        sessions = {
-            s.user_id: s for s in db.scalars(
-                select(ContributorSession).where(ContributorSession.event_id == event.id)
-            ).all()
-        }
-        reasons.extend(contributor_readiness_reasons([
-            (full_name or email, sessions.get(user_id)) for user_id, full_name, email in speaker_rows
-        ]))
+    speakers = rows.speakers if rows else event_speakers(db, [event.id])
+    reasons.extend(contributor_readiness_reasons(speakers.get(event.id, [])))
 
     # Deliberately does NOT sweep lapsed soft holds. Both capacity gates below read only
     # HARD_RESERVED rows, so a lapsed soft hold cannot change this verdict — sweeping here
@@ -4068,10 +4157,10 @@ def evaluate_readiness(db: Session, event: Event, order: EventOrder | None) -> d
     # a read, including the readiness GET endpoint. The sweep belongs where it affects an
     # outcome: the claim path (soft_hold_capacity, where a lapsed hold would wrongly refuse a
     # new one) and the operator/scheduler endpoint.
-    if not capacity_confirmed(db, event):
+    if not capacity_confirmed(db, event, rows):
         reasons.append("required capacity is not hard-reserved")
 
-    envelope_reason = envelope_capacity_block_reason(db, event)
+    envelope_reason = envelope_capacity_block_reason(db, event, rows)
     if envelope_reason:
         reasons.append(envelope_reason)
 
@@ -4095,7 +4184,7 @@ def evaluate_readiness(db: Session, event: Event, order: EventOrder | None) -> d
             )
 
     reasons.extend(assured_event_reasons(order, profile))
-    reasons.extend(technical_readiness_reasons(db, event))
+    reasons.extend(technical_readiness_reasons(db, event, rows))
 
     # Exceptions that are actively carrying a gate, so the caller can tell NORMAL PASS from
     # EXCEPTION APPROVED from BLOCKED rather than seeing one undifferentiated "ready" flag.
@@ -4105,10 +4194,9 @@ def evaluate_readiness(db: Session, event: Event, order: EventOrder | None) -> d
     # a commitment. This previously keyed only on the order's existence, so a commercial event
     # with a draft order passed the acceptance gate while nobody had agreed to anything.
     if order is not None and order.status in ("accepted", "active", "completed"):
-        fin_state = financial_readiness_state(db, order)
+        fin_state = financial_readiness_state(db, order, rows)
         if fin_state == "approved_exception":
-            exc = active_exception(db, exception_type="financial_hold_override",
-                                   order_id=order.id, gate="financial_readiness")
+            exc = _financial_hold_override(db, order, rows)
             exceptions_applied.append({
                 "gate": "financial_readiness",
                 "exception_id": str(exc.id) if exc else None,

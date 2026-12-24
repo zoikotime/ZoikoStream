@@ -69,6 +69,20 @@ async function renderReady(opts) {
   await waitFor(() => expect(screen.getByTestId("pay-button")).toBeInTheDocument());
 }
 
+// ── Dec 23 report #2: a blocker with no reason ─────────────────────────────────────────────
+
+describe("the readiness tile and its reasons", () => {
+  it("names what blocks a self-service event that has no order and no required checks", async () => {
+    wireApi({ ord: null, readiness: {
+      ready: false, blocking_reasons: ["speaker 'vidya' has not been invited"],
+      required_checks: [], exceptions_applied: [] } });
+    render(<EventCommercial event={EVENT} />);
+    expect(await screen.findByText("1 blocking")).toBeInTheDocument();
+    // THE BUG: the tile said "1 blocking" and nothing on the page said what.
+    expect(screen.getByText("speaker 'vidya' has not been invited")).toBeInTheDocument();
+  });
+});
+
 // ── Pay button visibility ────────────────────────────────────────────────────────────────
 
 describe("Pay action", () => {

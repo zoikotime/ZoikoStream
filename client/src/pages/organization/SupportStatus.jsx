@@ -474,12 +474,11 @@ export default function SupportStatus() {
             top, 13px above the plain-text items beside it. Centering keeps the full target and
             puts the text back on the row. No effect on web, where links are text-height. */}
         <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-2">
-          {/* Only destinations that exist are links; the rest render as text, not 404s. The
-              public privacy policy (pages/PrivacyPolicy.jsx, /privacy) exists now; Terms still
-              has no page, so it stays text — and, unlike the links, it has no underline,
-              pointer or hover, so it does not look clickable. */}
+          {/* Only destinations that exist are links. Privacy is this app's own page
+              (pages/PrivacyPolicy.jsx); Terms is the official page on the public site, the same
+              address the sign-in footer uses (layouts/AuthLayout.jsx) — the app has no copy. */}
           <Link to="/privacy" className={FOOTER_LINK}>Privacy</Link>
-          <span className={cx("text-[12px]", CONSOLE.faint)}>Terms</span>
+          <Link to="https://zoikostream.com/terms-of-service" className={FOOTER_LINK}>Terms</Link>
           {/* The public Trust Center (pages/Trust.jsx), not Settings → Security — that is the
               change-password form, the same wrong destination the trust cards had. */}
           <Link to="/trust" className={FOOTER_LINK}>Trust Center</Link>

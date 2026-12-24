@@ -144,7 +144,9 @@ def list_organizations(db, q=None, status=None, plan=None, page=1, page_size=20)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     orgs = db.scalars(
-        stmt.order_by(Organization.created_at.desc())
+        # id breaks ties: without it, organizations created in the same instant could repeat on
+        # one page and be missing from the next.
+        stmt.order_by(Organization.created_at.desc(), Organization.id)
         .offset((page - 1) * page_size).limit(page_size)
     ).all()
 

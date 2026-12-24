@@ -84,6 +84,16 @@ def test_no_upcoming_events_points_at_the_latest_past_one(world, ask):
     assert "Autumn Summit" in reply["message"]["text"]
 
 
+@pytest.mark.parametrize("status", ["published", "scheduled", "ready_to_arm", "armed"])
+def test_every_upcoming_status_is_counted_as_upcoming(world, ask, status):
+    """Dec 23 report #4: "0 upcoming event(s)" while an event six days away was Ready to Arm."""
+    org = world.org(); admin = world.user(org)
+    world.event(org, admin, title="Special friday", status=status,
+                start_time=datetime.now(timezone.utc) + timedelta(days=6))
+    text = ask(world.headers(admin), "Show upcoming events")["message"]["text"]
+    assert "1 upcoming" in text and "0 upcoming" not in text
+
+
 def test_host_sees_only_own_past_events(world, ask):
     org = world.org(); owner = world.user(org); host = world.user(org, role="host")
     past = datetime.now(timezone.utc) - timedelta(days=5)

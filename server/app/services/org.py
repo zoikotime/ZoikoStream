@@ -1762,16 +1762,10 @@ def upcoming_events(db: Session, org_id, include_test: bool = True, limit: int =
     Super Admin console evaluates, so the two views can never disagree about whether an
     event is ready — then adds `readiness_state`, which distinguishes "nothing has been
     set up yet" from "set up and failing a gate"."""
-    ids = {str(e_id) for e_id in db.scalars(
-        select(Event.id).where(Event.org_id == org_id, Event.deleted_at.is_(None))
-    ).all()}
-    if not ids:
-        # Nothing to filter down to: skip the platform-wide readiness pass entirely.
-        return []
-    all_upcoming = ops_svc.event_readiness(db, include_test=include_test, limit=200,
-                                          high_impact_only=False)
-    mine = [e for e in all_upcoming if e["id"] in ids][:limit]
-
+    # Narrowed to the organization in SQL. This used to take the platform's next 200 events and
+    # keep the ones that were ours, so a busy platform pushed a tenant's later events out.
+    mine = ops_svc.event_readiness(db, include_test=include_test, limit=limit,
+                                   high_impact_only=False, org_id=org_id)
     for ev in mine:
         ev["readiness_state"] = _readiness_state(ev)
     return mine

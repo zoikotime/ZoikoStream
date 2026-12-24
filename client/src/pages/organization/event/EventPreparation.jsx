@@ -67,7 +67,7 @@ function Checklist() {
               )}>
                 {g.passed ? <FiCheck /> : <FiAlertTriangle />}
               </span>
-              <span className={cx("truncate text-[13.5px] font-medium", CONSOLE.heading)}>{g.label}</span>
+              <span className={cx("min-w-0 break-words text-[13.5px] font-medium", CONSOLE.heading)}>{g.label}</span>
             </span>
             <span className="flex shrink-0 items-center gap-3">
               <span className={cx("hidden text-[11.5px] sm:inline", CONSOLE.faint)}>{g.required ? "Required" : "Recommended"}</span>
@@ -80,7 +80,7 @@ function Checklist() {
       </ul>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className={cx("text-[12px]", CONSOLE.faint)}>
-          Required for this event&rsquo;s impact class ({humanize(readiness.impact)}). Arming is refused on the server while a required check fails.
+          Required by this event&rsquo;s impact class ({humanize(readiness.impact)}) and by its speakers, if any. Arming is refused on the server while a required check fails.
         </p>
         <Freshness asOf={readiness.evaluated_at} staleAfter={300} onRefresh={reloadReadiness} />
       </div>

@@ -4,6 +4,10 @@ import { useEffect, useId, useState } from "react";
 import { History, Maximize2, Minimize2, MessageSquarePlus, Settings, X } from "lucide-react";
 import { opGuide } from "../operatorGuideApi";
 
+// What the header claims has to be what a question would meet: "offline" is Guide turned off for
+// the organization, or not answering.
+const STATUS_LABEL = { online: "Online", offline: "Offline", connecting: "Connecting…" };
+
 function EventSelect({ context, onSelect }) {
   const id = useId();
   const [events, setEvents] = useState(null);
@@ -38,7 +42,7 @@ function EventSelect({ context, onSelect }) {
   );
 }
 
-export default function Header({ titleId, context, view, setView, expanded, setExpanded, onClose, onNew, onSelectEvent, canSettings }) {
+export default function Header({ titleId, context, view, setView, expanded, setExpanded, onClose, onNew, onSelectEvent, canSettings, status = "online" }) {
   const crumbs = [context?.organization?.name, context?.workspace].filter(Boolean);
   return (
     <header className="og-head">
@@ -50,8 +54,8 @@ export default function Header({ titleId, context, view, setView, expanded, setE
           <div className="og-ident">
             <h2 id={titleId}>Zoiko Stream Guide</h2>
             <p className="og-status" role="status">
-              <span className="og-dot" aria-hidden="true" />
-              {context?.environment === "test" ? "Online · Test environment" : "Online"}
+              <span className={`og-dot og-dot--${status}`} aria-hidden="true" />
+              {STATUS_LABEL[status]}{context?.environment === "test" ? " · Test environment" : ""}
             </p>
           </div>
         </div>

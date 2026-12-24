@@ -133,7 +133,7 @@ const day = (n) => within(mini()).getByRole("button", { name: new RegExp(`^Decem
 const dotOf = (button) => button.querySelector("span[aria-hidden='true'].rounded-full");
 async function miniReady() {
   renderEvents();
-  await waitFor(() => expect(day(12)).toHaveAccessibleName("December 12, 1 event"));
+  await waitFor(() => expect(day(12)).toHaveAccessibleName("December 12, 1 event, scheduled"));
   expect(dotOf(day(12))).not.toBeNull();
 }
 
@@ -145,7 +145,7 @@ describe("bug #21: the mini calendar's dots follow event changes", () => {
     server.push(ev("b", at(20)));
     await refresh();
 
-    await waitFor(() => expect(day(20)).toHaveAccessibleName("December 20, 1 event"));
+    await waitFor(() => expect(day(20)).toHaveAccessibleName("December 20, 1 event, scheduled"));
     expect(dotOf(day(20))).not.toBeNull();
     expect(dotOf(day(12))).not.toBeNull();
   });
@@ -156,7 +156,7 @@ describe("bug #21: the mini calendar's dots follow event changes", () => {
     server = [ev("a", at(22))];
     await refresh();
 
-    await waitFor(() => expect(day(22)).toHaveAccessibleName("December 22, 1 event"));
+    await waitFor(() => expect(day(22)).toHaveAccessibleName("December 22, 1 event, scheduled"));
     expect(dotOf(day(22))).not.toBeNull();
     expect(day(12)).toHaveAccessibleName("December 12");
     expect(dotOf(day(12))).toBeNull();
@@ -235,6 +235,52 @@ describe("bug #21: the mini calendar's dots follow event changes", () => {
     expect(vi.mocked(api.get).mock.calls.length).toBe(before);
     expect(dotOf(day(20))).toBeNull();
     hidden.mockRestore();
+  });
+});
+
+// Bug report (Dec 23, 2026) #5: an event that had ended still showed the purple "Scheduled" dot.
+describe("the mini calendar's dot says what became of the event", () => {
+  const legend = () => mini().closest("section").textContent;
+  const markOn = (n) => dotOf(day(n))?.dataset.mark;
+  const open = async (events) => {
+    server = events;
+    renderEvents();
+    await waitFor(() => expect(dotOf(day(12))).not.toBeNull());
+  };
+
+  it("marks an ended event as Ended, not Scheduled, and explains the mark", async () => {
+    await open([ev("a", at(12)), ev("b", at(5), "ended")]);
+    expect(day(5)).toHaveAccessibleName("December 5, 1 event, ended");
+    expect(markOn(5)).toBe("ended");
+    expect(dotOf(day(5))).not.toHaveClass("bg-violet-500");
+    expect(markOn(12)).toBe("scheduled");
+    expect(legend()).toMatch(/Live.*Scheduled.*Ended/);
+  });
+
+  it("marks every upcoming status as Scheduled", async () => {
+    await open([ev("a", at(12), "ready_to_arm"), ev("b", at(13), "armed"), ev("c", at(14), "published")]);
+    for (const n of [12, 13, 14]) expect(markOn(n)).toBe("scheduled");
+  });
+
+  it("does not call a cancelled, missed or draft event Scheduled", async () => {
+    await open([
+      ev("a", at(12), "cancelled"),
+      { ...ev("b", at(4)), display_status: "missed" },
+      ev("c", at(15), "draft"),
+    ]);
+    expect(markOn(12)).toBe("off");
+    expect(markOn(4)).toBe("off");
+    expect(markOn(15)).toBe("draft");
+    expect(legend()).toContain("Cancelled or missed");
+    expect(legend()).toContain("Draft");
+  });
+
+  it("shows the most current event on a day with several, and only needed legend entries", async () => {
+    await open([ev("a", at(12), "ended"), ev("b", at(12), "live"), ev("c", at(13), "ended"), ev("d", at(13))]);
+    expect(day(12)).toHaveAccessibleName("December 12, 2 events, live");
+    expect(markOn(13)).toBe("scheduled");
+    expect(legend()).not.toContain("Cancelled or missed");
+    expect(legend()).not.toContain("Draft");
   });
 });
 

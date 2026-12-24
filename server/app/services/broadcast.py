@@ -621,6 +621,9 @@ async def _golive(ctx, payload):
     await bus.state_set(ctx.event_id, {
         "status": "live", "started_at": session["started_at"],
         MEDIA_PUBLISHING_KEY: False,
+        # Spent. Left behind, a refreshed console picked it up again, and one still running
+        # after an early Go Live would have resumed a broadcast the host had since paused.
+        "countdown_until": None,
     })
     if act:  # only the transition that actually happened, not a redundant "already live" call
         await mod.tx(lambda db: webhooks.enqueue(db, ctx.org_id, "session.started", {
@@ -675,6 +678,27 @@ async def _resume(ctx, payload):
     return [("broadcast", "broadcast.update", out[0]), ("activity", "activity.new", out[1])]
 
 
+def _stop_with_nothing_on_air(db, ctx, ev, now, closed: bool) -> tuple[dict, bool]:
+    """Emergency stop when no broadcast session is open. Returns (activity note, was_live).
+
+    Usually nothing was on air, and the event is left exactly as it was: it can still go live.
+    But an event can also be stranded at live/degraded with no session, because retiring a dead
+    session (_retire_stale_session) deliberately leaves Event.status alone. Viewers then see a
+    live event nobody is sending, and End Event is unavailable. The host pressing Emergency stop
+    there is asking for that event to end, so it ends as it would have with its session open."""
+    was_live = ev is not None and ev.status in ("live", "degraded")
+    if was_live:
+        ev.status = "ended"
+        ev.end_time = ev.end_time or now
+    text = ("Host triggered an emergency stop. No broadcast was running, but the event was "
+            "still marked live, so it was ended" if was_live
+            else "Host triggered an emergency stop while nothing was on air")
+    return mod.record(
+        db, ctx, "system", text, audit="live.broadcast.emergency_stop",
+        target_type="event", target_id=ctx.event_id,
+        meta={"room_closed": closed, "on_air": False, "event_ended": was_live}), was_live
+
+
 async def _end(ctx, payload, emergency: bool = False):
     """End the broadcast. Emergency stop additionally kills the room, so every participant
     is disconnected rather than left publishing into a stream nobody is watching."""
@@ -689,8 +713,13 @@ async def _end(ctx, payload, emergency: bool = False):
     def work(db):
         ev = db.get(Event, ctx.event_id)
         session = _current_session(db, ctx)
+        if session is None and emergency and ev is not None:
+            # Look again with the event locked, so a colleague's Go Live or End committing at
+            # this moment is seen for what it is rather than taken for a leftover "live".
+            db.refresh(ev, with_for_update={"key_share": True})
+            session = _current_session(db, ctx)
         if session is None:
-            return None
+            return None if not emergency else (None, *_stop_with_nothing_on_air(db, ctx, ev, now, closed))
         if session.status == "paused" and session.paused_at:
             session.paused_ms += int((now - session.paused_at).total_seconds() * 1000)
         session.status, session.ended_at, session.paused_at = "ended", now, None
@@ -710,8 +739,28 @@ async def _end(ctx, payload, emergency: bool = False):
             meta={"room_closed": closed})
 
     out = await mod.tx(work)
-    if not out:
+    if out is None:
         return "There's no broadcast to end"
+    if out[0] is None:
+        # Emergency stop with no broadcast running. The countdown is gone and closing the room
+        # was attempted above, so it DID stop everything there was: say so, rather than answer a
+        # panic button with an error. That the room was closed is only said when it was.
+        _, note, was_live = out
+        if not was_live:
+            await bus.state_set(ctx.event_id, {"countdown_until": None})
+            return [("broadcast", "broadcast.stopped", {
+                "message": "Nothing was on air. " + (
+                    "The room was closed and any countdown cancelled." if closed
+                    else "Any countdown was cancelled.")}),
+                ("activity", "activity.new", note)]
+        await bus.state_set(ctx.event_id, {"status": "ended", "countdown_until": None})
+        return [("broadcast", "broadcast.update", {
+                    "status": "ended", "ended_at": _iso(now), "ended_reason": reason}),
+                ("broadcast", "broadcast.stopped", {
+                    "message": "The event was marked live, but no broadcast was running. "
+                               "It has been ended" + (
+                                   " and the room was closed." if closed else ".")}),
+                ("activity", "activity.new", note)]
     try:
         final_summary = await bus.session_finalize(
             ctx.event_id, end_time=now.timestamp(), broadcast_start_ts=out[0].get("started_at"))
@@ -738,7 +787,8 @@ async def _end(ctx, payload, emergency: bool = False):
         # figures durable, so losing it is precisely how an event reads 0 afterwards.
         log.exception("analytics finalization failed for event %s; this session's watch "
                       "time and peak may not have been recorded", ctx.event_id)
-    await bus.state_set(ctx.event_id, {"status": "ended"})
+    # A countdown must not outlive the stop: it would put the event straight back on air.
+    await bus.state_set(ctx.event_id, {"status": "ended", "countdown_until": None})
     await mod.tx(lambda db: webhooks.enqueue(db, ctx.org_id, "session.ended", {
         "event_id": str(ctx.event_id), "session_id": out[0]["id"], "reason": reason,
     }))

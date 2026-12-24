@@ -120,6 +120,8 @@ export default function ControlBar({
   // hooks/useLiveEvent.js "host/broadcast.error") — shown here, next to the control that
   // failed, rather than only as a toast that scrolls away.
   goLivePending = false, goLiveError = null,
+  // An End Event is waiting for the server to confirm it (useLiveEvent sendEnd).
+  ending = false,
   // Whether the opening moderator/snapshot has arrived (hooks/useLiveEvent state.ready).
   // Defaults true so nothing that renders this deck without the flag silently reads as
   // permanently connecting.
@@ -370,10 +372,12 @@ export default function ControlBar({
 
           <DangerButton
             icon={FiPhoneOff}
-            label="End Event"
+            label={ending ? "Ending…" : "End Event"}
             armedLabel="Confirm end"
-            title="End the broadcast and stop any recording"
-            disabled={!canHost || ended || (!live && !paused)}
+            title={!live && !paused && !ended
+              ? "Nothing is on air yet — End Event unlocks once you go live"
+              : "End the broadcast and stop any recording"}
+            disabled={!canHost || ended || ending || (!live && !paused)}
             onConfirm={onEnd}
           />
           <DangerButton

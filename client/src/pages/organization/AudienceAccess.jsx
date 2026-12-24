@@ -20,6 +20,7 @@ import OrganizationPageHeader from "../../components/organization/OrganizationPa
 import OrganizationErrorState from "../../components/organization/OrganizationErrorState";
 import { displayStatusOf, fmtDateTime, statusMeta, visLabel } from "../../data/events";
 import { downloadCsv } from "../../utils/export";
+import { useHashScroll } from "./event/workspace";
 
 // Audience Access — who has registered, who may watch, and how full each event is.
 //
@@ -338,6 +339,11 @@ export default function AudienceAccess() {
     api.get("/organization/playback/qoe", { params: { window: qoeWindow } }).then((r) => r.data)
   );
   const { state: shell } = useOrgScope();
+  // "Review event access" links to #access-by-event. The router changes the URL but never
+  // scrolls, so without this the button did nothing. Waits for the panels above the table:
+  // the height they add would leave the scroll short of it.
+  const settled = (q) => Boolean(q.data) || Boolean(q.error);
+  useHashScroll({ ready: settled(events) && settled(summary) && settled(qoe) });
 
   // useApi fetches on mount and on reload() only, so every server-decided input refetches
   // explicitly. Guarded-render refetch is this repo's idiom in place of an effect.
@@ -442,6 +448,10 @@ export default function AudienceAccess() {
             {ev.registered ?? "—"}
             {ev.limit ? <span className={CONSOLE.faint}> / {ev.limit}</span> : null}
           </span>
+          {/* Same split as the export: without required registration these are not registrants. */}
+          {!ev.registration_required && ev.registered > 0 && (
+            <span className={cx("text-[11.5px]", CONSOLE.faint)}>check-ins / invites</span>
+          )}
           {ev.limit == null ? (
             // Genuinely uncapped: registration_limit is NULL on the event. Not a stand-in for
             // a figure we failed to fetch — an event with a limit always shows the number.
@@ -505,13 +515,19 @@ export default function AudienceAccess() {
     const t = iso ? new Date(iso) : null;
     return t && !Number.isNaN(t.getTime()) ? t.toISOString().replace(".000Z", "Z") : "";
   };
+  // Registered: people who registered because the event asks for it. An event that does not
+  // still collects sign-ins (a viewer giving their name on the watch page, or a host's
+  // invitation), and calling those "Registered" beside "Registration required: no" read as a
+  // contradiction. Each person is counted in exactly one of the two columns, so 0 means "none
+  // of these" and a blank still means the count could not be read.
   const exportRows = () =>
     downloadCsv("audience-access.csv", rows, [
       ["Event", (r) => r.title || ""],
       ["Starts (UTC)", (r) => startsUtc(r.start_time)],
       ["Visibility", (r) => visLabel(r.visibility)],
       ["Registration required", (r) => (r.registration_required ? "yes" : "no")],
-      ["Registered", (r) => r.registered ?? ""],
+      ["Registered", (r) => (r.registration_required ? r.registered ?? "" : 0)],
+      ["Viewer check-ins and invites", (r) => (r.registration_required ? 0 : r.registered ?? "")],
       ["Capacity", (r) => r.limit ?? "Unlimited"],
     ]);
 

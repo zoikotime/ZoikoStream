@@ -25,6 +25,11 @@ export function guideErrorMessage(error) {
   return "Guide is temporarily unavailable. Core ZoikoStream controls remain available.";
 }
 
+// Guide itself saying it is off: for this organization, for the platform, or not installed. A
+// dropped connection, a timeout or a server error is not that, and says nothing about whether
+// Guide can answer.
+export const isGuideOff = (error) => error?.response?.data?.code === "OPGUIDE_UNAVAILABLE";
+
 export const opGuide = {
   bootstrap: (route, eventId) =>
     api.get(`${BASE}/bootstrap`, { params: { route, ...(eventId ? { event_id: eventId } : {}) } })
