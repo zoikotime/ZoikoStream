@@ -171,7 +171,10 @@ def bootstrap(request: Request,
         "suggested_intents": registry.suggested_intents(page_type) if enabled else [],
         "limits": {"max_message_chars": s.GUIDE_MAX_MESSAGE_CHARS,
                    "max_concurrent_requests": 1},
-        "privacy": {"privacy_notice_href": "/privacy", "terms_href": "/trust"},
+        # The official Terms of Service (approved 2026-12-19); /trust is the security Trust
+        # Center and holds no terms.
+        "privacy": {"privacy_notice_href": "/privacy",
+                    "terms_href": "https://zoikostream.com/terms-of-service"},
         "direct_routes": _direct_routes(db) if reason != "degraded" else [],
     }
     if not enabled:

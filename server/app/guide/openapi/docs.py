@@ -163,7 +163,8 @@ BOOTSTRAP = {
     "suggested_intents": [{"intent_id": "I-PRICING", "label": "Pricing & plans", "priority": 10},
                           {"intent_id": "I-DEMO", "label": "Request a demo", "priority": 9}],
     "limits": {"max_message_chars": 4000, "max_concurrent_requests": 1},
-    "privacy": {"privacy_notice_href": "/privacy", "terms_href": "/trust"},
+    "privacy": {"privacy_notice_href": "/privacy",
+                "terms_href": "https://zoikostream.com/terms-of-service"},
     "direct_routes": _ACTIONS_DIRECT,
 }
 BOOTSTRAP_DISABLED = {**BOOTSTRAP, "enabled": False, "welcome": None, "suggested_intents": [],

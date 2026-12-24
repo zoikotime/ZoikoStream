@@ -95,8 +95,8 @@ export default function CreateOrganization() {
           resending={resending}
         />
       )}
-    {/* The modal above stays a SIBLING of AuthCard: the card's float transform and glass
-        blur would otherwise become the fixed-position modal's containing block. */}
+    {/* The modal above renders into <body> through a portal, so neither the card's
+        transform nor the auth layout's stacking context can trap it. */}
     <AuthCard
       tabs
       dense

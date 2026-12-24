@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import OrganizationPageHeader from "../../components/organization/OrganizationPageHeader";
 import { Link, useLocation } from "react-router-dom";
 import { FiShield, FiGlobe, FiFileText, FiAlertOctagon, FiHeadphones, FiRefreshCw } from "react-icons/fi";
@@ -64,6 +64,11 @@ const TRUST_CARD_INTERACTIVE = cx(
 );
 const TRUST_TITLE_HOVER = "group-hover:text-violet-700 dark:group-hover:text-violet-200";
 
+// The Refresh button's icon while a refresh runs (Freshness and the Dashboard spin it too).
+function SpinningRefreshIcon({ className, ...rest }) {
+  return <FiRefreshCw className={cx(className, "animate-spin motion-reduce:animate-none")} {...rest} />;
+}
+
 function StatTile({ label, value, tone, title }) {
   return (
     <div className={cx(CONSOLE.panel, "px-4 py-3")}>
@@ -102,7 +107,17 @@ export default function SupportStatus() {
   const { data, loading, error, reload } = useApi(() =>
     api.get("/organization/overview", { params: { range: "24h" } }).then((r) => r.data)
   );
-  useInterval(reload, REFRESH_MS);
+  // One refresh at a time, for the button and the 60-second timer alike. A click or a tick
+  // while a request is outstanding does nothing: that request is already fetching the latest
+  // state, and useApi would otherwise queue a second full request behind it. keepError: a
+  // retry after a failed refresh keeps the older data marked stale until it answers, rather
+  // than headlining it as current while it runs.
+  const refresh = useCallback(() => {
+    if (!loading) reload({ keepError: true });
+  }, [loading, reload]);
+  useInterval(refresh, REFRESH_MS);
+  // A refresh is running while an earlier answer is on screen (the first load has the skeleton).
+  const refreshing = loading && Boolean(data);
 
   const { hash } = useLocation();
   useEffect(() => {
@@ -149,13 +164,15 @@ export default function SupportStatus() {
   // Published windows, or which honest empty state — see data/supportStatus.maintenanceState.
   const maintenance = maintenanceState(data?.maintenance);
 
-  // Server-stamped, so the page never renders a clock read during render.
+  // Server-stamped, so the page never renders a clock read during render. To the second: the
+  // page re-reads every 60 seconds, so to the minute a refresh usually landed in the minute
+  // already shown, and the stamp read the same after it as before.
   const stamp = data?.generated_at ? new Date(data.generated_at) : null;
   const localTime = stamp?.toLocaleString(undefined, {
     weekday: "long", year: "numeric", month: "long", day: "numeric",
-    hour: "numeric", minute: "2-digit",
+    hour: "numeric", minute: "2-digit", second: "2-digit",
   });
-  const utcTime = stamp ? `${stamp.toISOString().slice(11, 16)} UTC` : null;
+  const utcTime = stamp ? `${stamp.toISOString().slice(11, 19)} UTC` : null;
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-6">
@@ -196,7 +213,20 @@ export default function SupportStatus() {
             <ConsoleButton href="/contact" size="sm" leftIcon={FiHeadphones}>
               Contact Support
             </ConsoleButton>
-            <ConsoleButton variant="secondary" size="sm" leftIcon={FiRefreshCw} onClick={reload}>
+            {/* It used to look exactly the same throughout a refresh. While one runs the icon
+                spins and the button reads busy and unavailable, styled as ConsoleButton styles
+                `disabled`. aria-disabled rather than `disabled` (ConsoleButton's `loading`):
+                disabling the focused button dropped keyboard focus to the page body, so Enter
+                on Refresh lost your place. `refresh` ignores a press while one is running. */}
+            <ConsoleButton
+              variant="secondary"
+              size="sm"
+              leftIcon={refreshing ? SpinningRefreshIcon : FiRefreshCw}
+              onClick={refresh}
+              aria-busy={refreshing || undefined}
+              aria-disabled={refreshing || undefined}
+              className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            >
               Refresh
             </ConsoleButton>
           </div>

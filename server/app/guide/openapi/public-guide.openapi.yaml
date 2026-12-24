@@ -94,7 +94,7 @@ paths:
                       max_concurrent_requests: 1
                     privacy:
                       privacy_notice_href: /privacy
-                      terms_href: /trust
+                      terms_href: https://zoikostream.com/terms-of-service
                     direct_routes:
                     - action_id: help-center
                       type: open_help
@@ -119,7 +119,7 @@ paths:
                       max_concurrent_requests: 1
                     privacy:
                       privacy_notice_href: /privacy
-                      terms_href: /trust
+                      terms_href: https://zoikostream.com/terms-of-service
                     direct_routes:
                     - action_id: help-center
                       type: open_help
