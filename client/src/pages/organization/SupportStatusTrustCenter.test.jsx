@@ -163,15 +163,14 @@ describe("the /trust route itself", () => {
 
 describe("the rest of the footer and the trust cards", () => {
   // The footer's rule is "only destinations that exist are links". Privacy has one now — the
-  // public privacy policy, /privacy — so it links there; Terms still has no page and stays
-  // text. Incident History opens the published incident history (/status, "Past incidents"):
+  // public privacy policy, /privacy — so it links there; Terms opens the official page on the
+  // public site, as the sign-in footer does (Dec 23 report, #9: it was dead text). Incident History opens the published incident history (/status, "Past incidents"):
   // it pointed at the organization dashboard, which shows no incidents at all.
-  it("links each item that has a destination, and leaves Terms as plain text", async () => {
+  it("links each item that has a destination, and Terms included", async () => {
     renderAt("/organization/support");
     await supportLoaded();
     expect(within(footer()).getByRole("link", { name: "Privacy" })).toHaveAttribute("href", "/privacy");
-    expect(within(footer()).getByText("Terms")).toBeInTheDocument();
-    expect(within(footer()).queryByRole("link", { name: "Terms" })).not.toBeInTheDocument();
+    expect(within(footer()).getByRole("link", { name: "Terms" })).toHaveAttribute("href", "https://zoikostream.com/terms-of-service");
     expect(within(footer()).getByRole("link", { name: "Incident History" })).toHaveAttribute("href", "/status");
     expect(within(footer()).getByRole("link", { name: "Contact" })).toHaveAttribute("href", "/contact");
   });
@@ -200,7 +199,7 @@ describe("the footer on a phone", () => {
     renderAt("/organization/support");
     await supportLoaded();
     const links = within(footer()).getAllByRole("link");
-    expect(links.map((a) => a.textContent.trim())).toEqual(["Privacy", "Trust Center", "Incident History", "Contact"]);
+    expect(links.map((a) => a.textContent.trim())).toEqual(["Privacy", "Terms", "Trust Center", "Incident History", "Contact"]);
     for (const a of links) {
       expect(a.className.split(/\s+/)).toEqual(expect.arrayContaining(["inline-flex", "items-center"]));
     }

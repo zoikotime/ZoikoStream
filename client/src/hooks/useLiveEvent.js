@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import useConsoleEventId from "./useConsoleEventId";
 import useEventStream from "./useEventStream";
 import useInterval from "./useInterval";
@@ -42,7 +42,11 @@ const EMPTY = {
   recordings: [],
   analytics: null,
   health: null,
+  // The shared go-live countdown: when it ends on THIS computer's clock (countdownEnd below),
+  // and which one it is, by the server's own deadline. The id outlives a spent countdown, so
+  // a reconnect whose snapshot still mentions it can't start it again.
   countdownUntil: null,
+  countdownId: null,
   publishToken: null,
   livekitUrl: null,
   recovering: false,
@@ -55,6 +59,11 @@ const EMPTY = {
   // sendGoLive (below) the moment the click fires, cleared by whichever resolution actually
   // arrives — driven entirely by dispatched actions, never by an effect watching this state.
   goLivePending: false,
+  // The same bookkeeping for End Event: null -> "pending" -> "done" (this console's own End
+  // was confirmed) or back to null (refused, or no answer). "elsewhere" means somebody else
+  // ended a broadcast this host was running. The console leaves the studio on those two only,
+  // so a refused End can no longer drop the host out of a broadcast still on air.
+  ending: null,
 };
 
 const TYPING_TTL = 4000;
@@ -80,6 +89,24 @@ const upsert = (list, item, key = "id") => {
   return next;
 };
 const drop = (list, item, key = "id") => list.filter((x) => x[key] !== item[key]);
+
+// When a shared countdown ends, on THIS computer's clock. The server's `until` is not compared
+// with the local clock: on a computer a few seconds fast, a short countdown looked already over
+// and the event silently never went live. What is left is a length instead, always taken from
+// one clock: the `seconds` a new countdown is sent with, or, for one already running when the
+// console connects, its deadline minus the server's own time on that frame (`ts`).
+function countdownEnd({ data, ts, at = Date.now() }, until) {
+  const left = Number.isFinite(data.seconds) ? data.seconds * 1000 : Date.parse(until) - ts * 1000;
+  return left > 0 ? at + left : null;
+}
+
+// What an ended broadcast means for this console's own End Event. An emergency stop leaves
+// every console where it is, as it always has.
+function endingOnceEnded(state, reason) {
+  if (state.ending === "pending") return "done";
+  const wasOnAir = state.broadcast?.status === "live" || state.broadcast?.status === "paused";
+  return state.canHost && wasOnAir && reason !== "emergency_stop" ? "elsewhere" : state.ending;
+}
 
 // Exported alongside EMPTY for the regression tests, so the live-state transitions that
 // decide whether a host can go live are assertable without standing up a socket.
@@ -110,7 +137,14 @@ export function reducer(state, env) {
         recordings: data.recordings || [],
         analytics: data.analytics || null,
         health: data.health || null,
-        countdownUntil: data.countdown_until || null,
+        countdownId: data.countdown_until || null,
+        countdownUntil: data.countdown_until === state.countdownId
+          ? state.countdownUntil : countdownEnd(env, data.countdown_until),
+        // A reconnect to the same event: an End still waiting for its answer keeps waiting,
+        // and an event that ended while the connection was down is noticed here. The event's
+        // status says so; the snapshot's broadcast is back to "preview" once nothing is open.
+        ending: state.event?.id !== data.event?.id ? null
+          : data.event?.status === "ended" ? endingOnceEnded(state) : state.ending,
         // Sticky across reconnects. snapshot_extra mints a FRESH publish JWT on every
         // socket accept, and hooks/useLiveKitPublish.js keys its connect effect on the
         // token — so replacing it on every reconnect tore down and rebuilt the host's
@@ -149,6 +183,16 @@ export function reducer(state, env) {
         ? { ...state, goLivePending: false, goLiveError: state.goLiveError || {
             message: "Didn't hear back from the server — try Go Live again.", code: "timeout" } }
         : state;
+
+    case "local/end.start":
+      return { ...state, ending: "pending" };
+    case "local/end.failed":
+      return state.ending === "pending" ? { ...state, ending: null } : state;
+
+    // Emergency stop before anything was on air (services/broadcast.py::_end): the countdown
+    // is cancelled for every console, and a Go Live still waiting for an answer is over.
+    case "broadcast/broadcast.stopped":
+      return { ...state, countdownUntil: null, goLivePending: false, goLiveError: null };
 
     case "moderator/recording.status":
       return { ...state, event: { ...state.event, recording: data.recording } };
@@ -296,6 +340,11 @@ export function reducer(state, env) {
         // the broadcast moved by other means).
         goLiveError: null,
         goLivePending: false,
+        // The broadcast moved, so whatever countdown led here is spent.
+        countdownUntil: null,
+        // Only an end answers End Event. A colleague's pause landing between the click and its
+        // confirmation used to clear it, leaving the host in the studio of an ended event.
+        ending: data.status === "ended" ? endingOnceEnded(state, data.ended_reason) : state.ending,
         // Keep the event badge in step with the broadcast. A PAUSE leaves the event live
         // (it's still running, just held), but an END must stop showing LIVE.
         event: {
@@ -339,7 +388,7 @@ export function reducer(state, env) {
         },
       };
     case "broadcast/broadcast.countdown":
-      return { ...state, countdownUntil: data.until };
+      return { ...state, countdownId: data.until, countdownUntil: countdownEnd(env, data.until) };
     case "broadcast/broadcast.health":
       return {
         ...state,
@@ -384,6 +433,13 @@ export function reducer(state, env) {
   }
 }
 
+// One toast per control. The same refusal coming back replaces the one on screen instead of
+// stacking under it, and "Cannot go live" / "Slow down" are both answers to Go Live.
+const errorToast = (action) => ({ id: `live-error:${action || "general"}` });
+const GO_LIVE_TOAST = errorToast("broadcast.golive");
+const END_TOAST = errorToast("broadcast.end");
+const END_TIMEOUT_MS = 12000;
+
 export default function useLiveEvent() {
   // /host/live/:eventId or /host/dashboard?event=<id> — see useConsoleEventId.
   const eventParam = useConsoleEventId();
@@ -421,7 +477,8 @@ export default function useLiveEvent() {
 
   const onEnvelope = useCallback((env) => {
     if (env.channel === "moderator" && env.type === "error") {
-      notify.error(env.data.message);
+      notify.error(env.data.message, errorToast(env.data.action));
+      if (env.data?.action === "broadcast.end") dispatch({ channel: "local", type: "end.failed" });
       // A rejection of the go-live action itself resolves the pending click, exactly like
       // the readiness gate's "host"/"broadcast.error" does. The generic error frame is what
       // the server sends when the action is refused BEFORE the handler runs — the rate
@@ -452,7 +509,10 @@ export default function useLiveEvent() {
     // producer of this today). The reducer also stores it on `goLiveError` so a console can
     // show it inline next to the control that failed, not just as a toast that scrolls away.
     if (env.channel === "host" && env.type === "broadcast.error") {
-      notify.error(env.data?.error || "This event cannot go live yet.");
+      notify.error(env.data?.error || "This event cannot go live yet.", GO_LIVE_TOAST);
+    }
+    if (env.channel === "broadcast" && env.type === "broadcast.stopped") {
+      notify.info(env.data?.message || "Stopped.", { id: "live-stopped" });
     }
     // Live sound + toast alert for EVERY viewer-initiated action — chat, Q&A, and poll
     // votes — so the host console doesn't have to keep every tab open to notice
@@ -493,7 +553,8 @@ export default function useLiveEvent() {
       playAlertChime();
       notify.alert("New vote on your poll");
     }
-    dispatch(env);
+    // `at`: when this frame arrived, which is what a countdown runs from (countdownEnd).
+    dispatch({ ...env, at: Date.now() });
   }, [reactions]);
 
   const stream = useEventStream(resolved?.id, onEnvelope);
@@ -524,6 +585,28 @@ export default function useLiveEvent() {
     setTimeout(() => dispatch({ channel: "local", type: "golive.timeout" }), 12000);
   }, [state.goLivePending, stream, onEnvelope]);
 
+  // End Event, with an answer. `state.ending` turns "done" when the server confirms, and back
+  // to null when it refuses; no answer at all is reported too, because the one thing a host
+  // must not be left believing is that an event still on air has ended.
+  const { send } = stream;
+  const endTimer = useRef(null);
+  useEffect(() => () => clearTimeout(endTimer.current), []);
+  useEffect(() => {
+    if (state.ending !== "pending") clearTimeout(endTimer.current);
+  }, [state.ending]);
+  const sendEnd = useCallback(() => {
+    if (!send("broadcast.end", {})) {
+      notify.error("Not connected, so the event has NOT ended. Try End Event again once the connection is back.", END_TOAST);
+      return;
+    }
+    dispatch({ channel: "local", type: "end.start" });
+    clearTimeout(endTimer.current);
+    endTimer.current = setTimeout(() => {
+      dispatch({ channel: "local", type: "end.failed" });
+      notify.error("Didn't hear back from the server, so the event may still be on air. Try End Event again.", END_TOAST);
+    }, END_TIMEOUT_MS);
+  }, [send]);
+
   // Warm up the notification chime's AudioContext on this console's first click/keypress,
   // rather than waiting for one to happen to land inside playQuestionAlert's own call —
   // see utils/sound.js for why that race silently ate the sound before.
@@ -535,5 +618,5 @@ export default function useLiveEvent() {
   useInterval(() => dispatch({ channel: "local", type: "typing.prune" }),
     1000, Object.keys(state.typing).length > 0);
 
-  return { state, resolved, loading, error, ...stream, sendGoLive, reactions };
+  return { state, resolved, loading, error, ...stream, sendGoLive, sendEnd, reactions };
 }

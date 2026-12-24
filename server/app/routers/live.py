@@ -113,15 +113,26 @@ REACTION_WINDOW = 3.0
 SILENT_OVER_BUDGET = frozenset({"reaction.add"})
 
 
-def budget_for(action: str, general: SlidingWindow, reactions: SlidingWindow) -> SlidingWindow:
-    """Which of a connection's two budgets an action spends from.
+# Taking a broadcast off air must never be refused because of what else this console sent: with
+# one shared budget, a burst of Go Live retries locked the host out of End Event and Emergency
+# stop. Bounded all the same, far above anything a person clicking a two-step control can reach.
+STOP_ACTIONS = frozenset({"broadcast.end", "broadcast.emergency_stop"})
+STOP_LIMIT = 10
+STOP_WINDOW = 10.0
+
+
+def budget_for(action: str, general: SlidingWindow, reactions: SlidingWindow,
+               stops: SlidingWindow | None = None) -> SlidingWindow:
+    """Which of a connection's budgets an action spends from.
 
     A function rather than an inline conditional so the POLICY is assertable on its own
     (test_viewer_reactions.py) — "a reaction flood must not exhaust the budget this socket's
     chat needs" is a claim about behaviour, and it should be possible to prove it without
     standing up a socket and timing 30 frames.
     """
-    return reactions if action == "reaction.add" else general
+    if action == "reaction.add":
+        return reactions
+    return stops if stops is not None and action in STOP_ACTIONS else general
 
 
 def _user_from_token(token: str | None, db: Session) -> User | None:
@@ -363,6 +374,7 @@ async def live_socket(websocket: WebSocket, event_id: uuid.UUID, token: str | No
         return
     limiter = SlidingWindow(RATE_LIMIT, RATE_WINDOW)
     reaction_limiter = SlidingWindow(REACTION_LIMIT, REACTION_WINDOW)
+    stop_limiter = SlidingWindow(STOP_LIMIT, STOP_WINDOW)
 
     async with bus.subscribe(ctx.event_id) as queue:
         # This connection is a participant too — one presence record per identity, so an
@@ -499,7 +511,7 @@ async def live_socket(websocket: WebSocket, event_id: uuid.UUID, token: str | No
                     await websocket.send_json(bus.envelope("moderator", "pong", {"t": frame.get("t")}))
                     continue
 
-                if not budget_for(action, limiter, reaction_limiter).allow():
+                if not budget_for(action, limiter, reaction_limiter, stop_limiter).allow():
                     if action not in SILENT_OVER_BUDGET:
                         await websocket.send_json(bus.envelope("moderator", "error", {
                             "action": action, "message": "Slow down — too many actions"}))

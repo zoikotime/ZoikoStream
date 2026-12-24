@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { Logo } from "../ui";
 import AskGuideCta from "../guide/AskGuideCta";
+import { useAuth } from "../auth/AuthContext";
+import { roleHome } from "../auth/roleHome";
 
 // Contact — where "Talk to an expert" lands. Public and unauthenticated, like the landing
 // page it comes from, and it carries the same dark hero over a light body.
@@ -122,6 +124,7 @@ const maskEmail = (email) => {
 };
 
 export default function Contact() {
+  const { user, loading: authLoading } = useAuth() || {};
   const [params] = useSearchParams();
   const [form, setForm] = useState(() => seedFromPlan(params.get("plan")));
   const [errors, setErrors] = useState({});
@@ -513,13 +516,16 @@ export default function Contact() {
             className="w-full rounded-xl border border-teal-600 px-4 py-3 text-[14px] font-semibold text-teal-700 hover:bg-teal-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
           />
 
-          {/* Existing customers reach the console from here — this page has no nav bar. */}
-          <p className="text-center text-[13px] text-slate-500">
-            Already have an account?{" "}
-            <Link to="/login" className="font-semibold text-teal-600 hover:text-teal-700">
-              Sign in
-            </Link>
-          </p>
+          {/* Existing customers reach the console from here — this page has no nav bar. Nothing
+              until the session is known, so a signed-in visitor never sees "Sign in" flash. */}
+          {!authLoading && (
+            <p className="text-center text-[13px] text-slate-500">
+              {user ? "You're signed in." : "Already have an account?"}{" "}
+              <Link to={user ? roleHome(user.role) : "/login"} className="font-semibold text-teal-600 hover:text-teal-700">
+                {user ? "Go to your dashboard" : "Sign in"}
+              </Link>
+            </p>
+          )}
         </aside>
       </section>
 

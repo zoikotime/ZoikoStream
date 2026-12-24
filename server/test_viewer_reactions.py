@@ -375,6 +375,24 @@ def test_reactions_have_their_own_budget_separate_from_every_other_action():
                for _ in range(live_router.RATE_LIMIT))
 
 
+def test_ending_a_broadcast_is_never_refused_because_of_other_actions():
+    """Dec 23 report #3: repeated Go Live attempts spent the one shared budget, so End Event and
+    Emergency stop were answered "Slow down". Stopping has its own budget, still bounded."""
+    from app.routers import live as live_router
+
+    general = SlidingWindow(live_router.RATE_LIMIT, live_router.RATE_WINDOW)
+    reactions = SlidingWindow(live_router.REACTION_LIMIT, live_router.REACTION_WINDOW)
+    stops = SlidingWindow(live_router.STOP_LIMIT, live_router.STOP_WINDOW)
+
+    def allow(action):
+        return live_router.budget_for(action, general, reactions, stops).allow()
+
+    while allow("broadcast.golive"):
+        pass
+    assert allow("broadcast.end") and allow("broadcast.emergency_stop")
+    assert not any([allow("broadcast.end") for _ in range(live_router.STOP_LIMIT + 5)][live_router.STOP_LIMIT:])
+
+
 def test_normal_human_tapping_is_never_throttled():
     """"Prevent spam without making it feel slow": the ceiling has to sit above deliberate
     tapping. A person tapping as fast as they can manages roughly 5/s for a moment, so a

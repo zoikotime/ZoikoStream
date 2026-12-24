@@ -58,6 +58,10 @@ const EVENTS = [
     registration_required: false, registration_limit: null, registered_count: 0,
     start_time: "2026-12-24T11:00:00+05:30" },
   // Not scheduled yet: there is no time to state, in any zone.
+  // Open to anyone, but one viewer gave their name on the watch page (Dec 23 report, #6).
+  { id: "open", title: "Open house", status: "ended", visibility: "public",
+    registration_required: false, registration_limit: null, registered_count: 1,
+    start_time: "2026-12-16T10:00:00Z" },
   { id: "tbd", title: "Date to be confirmed", status: "draft", visibility: "public",
     registration_required: false, registration_limit: 25, registered_count: 0,
     start_time: null },
@@ -144,11 +148,36 @@ describe("bug #9: the start time column", () => {
   });
 });
 
+describe("Dec 23 report #6: registrations of an event that asks for none", () => {
+  it("exports 0 registered and names the sign-in for what it is", async () => {
+    const { byTitle } = await exportCsv();
+    // THE BUG: "Registration required: no" beside "Registered: 1".
+    expect(byTitle["Open house"]).toMatchObject({
+      "Registration required": "no", Registered: "0", "Viewer check-ins and invites": "1" });
+  });
+
+  it("counts everyone in exactly one of the two columns", async () => {
+    const { byTitle } = await exportCsv();
+    for (const ev of EVENTS) {
+      const row = byTitle[ev.title];
+      expect(Number(row.Registered) + Number(row["Viewer check-ins and invites"])).toBe(ev.registered_count);
+    }
+  });
+
+  it("says the same thing on the page", async () => {
+    await exportCsv();
+    const table = screen.getByRole("table");
+    const row = (title) => within(table).getByText(title).closest("tr");
+    expect(row("Open house")).toHaveTextContent("check-ins / invites");
+    expect(row("Capped webinar")).not.toHaveTextContent("check-ins / invites");
+  });
+});
+
 describe("the rest of the export is unchanged", () => {
   it("keeps the file name, column order and the other columns' values", async () => {
     const { header, byTitle } = await exportCsv();
     expect(exported.filename).toBe("audience-access.csv");
-    expect(header).toEqual(["Event", "Starts (UTC)", "Visibility", "Registration required", "Registered", "Capacity"]);
+    expect(header).toEqual(["Event", "Starts (UTC)", "Visibility", "Registration required", "Registered", "Viewer check-ins and invites", "Capacity"]);
     expect(byTitle["Q4 product launch"]).toMatchObject({ Registered: "2", "Registration required": "yes" });
     expect(byTitle["Capped webinar"]).toMatchObject({ Registered: "12", "Registration required": "yes" });
   });

@@ -244,33 +244,25 @@ export function scrollToSection(elementOrId) {
 
 export const scrollToHashTarget = scrollToSection;
 
-// A workspace link's click. useHashScroll (below) scrolls when the URL's hash or query changes,
-// on the page that renders the destination and once its target exists. So a click scrolls by
-// itself only where no such change will follow: a repeated click on the current item, or a
-// top-of-page link when the hash is already empty (a query-only change does not run the
-// no-hash effect). Anything else, a link to another section included, is left to the
+// A workspace link's click. useHashScroll (below) scrolls for every link that carries a hash,
+// a repeated click on the current one included, on the page that renders the destination and
+// once its target exists. So a click scrolls by itself only for a top-of-page link when the
+// hash is already empty, which the no-hash effect does not see. Anything else is left to the
 // destination: scrolling at click time would move the page being left, which can hold an
 // element with the same id (several sections have #overview).
 export function scrollForSamePageLink(location, to) {
-  if (location.pathname !== to.pathname) return false;
-  const toHash = to.hash || "";
-  if (toHash !== (location.hash || "")) return false;
-  if (!toHash) return scrollToSection("top");
-  if ((to.search || "") !== (location.search || "")) return false;
-  let id;
-  try {
-    id = decodeURIComponent(toHash.slice(1));
-  } catch {
-    return false;
-  }
-  return scrollToSection(id);
+  if (location.pathname !== to.pathname || to.hash || location.hash) return false;
+  return scrollToSection("top");
 }
 
 // A sub-item link (#details) moves to that part of the page. React Router changes the URL but
 // does not scroll. A target may render after its data, so observe the page until it appears.
 // Read-only: scrolling never triggers an event action.
 export function useHashScroll({ supportedHashes, fallbackHash, ready = true } = {}) {
-  const { pathname, search, hash } = useLocation();
+  // `key` is new for every navigation, even one to the URL already open. Without it the second
+  // click on a section link did nothing: the hash was already there, so no effect ran, and
+  // "Event details" looked dead to anyone who had scrolled away from the section.
+  const { pathname, search, hash, key } = useLocation();
   const navigate = useNavigate();
 
   // No hash (a section or parent link): back to the top of the page. Keyed on the hash alone,
@@ -308,8 +300,7 @@ export function useHashScroll({ supportedHashes, fallbackHash, ready = true } = 
 
     // Every hash change scrolls here, Back/Forward included. There is deliberately no "already
     // scrolled" memory: a module-level one outlived the navigation it was set for, and a later
-    // Back to that hash (after a page without one) was skipped. Clicks that do not change the
-    // URL scroll themselves (scrollForSamePageLink), so nothing scrolls twice.
+    // Back to that hash (after a page without one) was skipped.
 
     // When the component is still loading asynchronous data, defer scrolling until ready
     if (!ready) {
@@ -348,5 +339,5 @@ export function useHashScroll({ supportedHashes, fallbackHash, ready = true } = 
       observer?.disconnect();
       clearTimeout(timeoutId);
     };
-  }, [fallbackHash, hash, navigate, pathname, search, supportedHashes, ready]);
+  }, [fallbackHash, hash, key, navigate, pathname, search, supportedHashes, ready]);
 }

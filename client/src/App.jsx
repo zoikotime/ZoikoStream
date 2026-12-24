@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import { ThemeProvider } from "./theme/ThemeContext";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { roleHome } from "./auth/roleHome";
@@ -153,6 +153,17 @@ function LandingOrDashboard() {
   const home = user && roleHome(user.role);
   if (home) return <Navigate to={home} replace />;
   return <Landing />;
+}
+
+// The organization dashboard belongs to members of an organization. A Super Admin whose home is
+// the platform console goes there instead: this was the one /organization/* page that let them
+// in, so an old link or a saved return address opened a console whose every rail item then
+// bounced them out of it. Where the build ships no platform console, roleHome IS this page.
+function OrganizationHome() {
+  const { user } = useAuth();
+  const home = roleHome(user?.role);
+  if (home !== "/organization/dashboard") return <Navigate to={home} replace />;
+  return <Outlet />;
 }
 
 // The retired moderator console's URL. Forwards to the host console, carrying ?event=<id>
@@ -478,8 +489,10 @@ export default function App() {
                   require_org_admin, so this closes a gap between the two rather than opening
                   one. Every genuinely admin-only page stays in the admin group below. */}
               <Route element={<ProtectedRoute />}>
-                <Route element={<OrganizationLayout />}>
-                  <Route path="/organization/dashboard" element={<OrganizationDashboard />} />
+                <Route element={<OrganizationHome />}>
+                  <Route element={<OrganizationLayout />}>
+                    <Route path="/organization/dashboard" element={<OrganizationDashboard />} />
+                  </Route>
                 </Route>
               </Route>
 

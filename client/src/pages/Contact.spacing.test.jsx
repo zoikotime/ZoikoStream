@@ -21,6 +21,7 @@ vi.mock("../api", () => ({
   default: { get: vi.fn(), post: vi.fn() },
   errMsg: (e) => e?.message ?? "Something went wrong.",
 }));
+vi.mock("../auth/AuthContext", () => ({ useAuth: () => ({ user: null, loading: false }) }));
 
 import Contact from "./Contact";
 

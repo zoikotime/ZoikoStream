@@ -43,7 +43,7 @@ export default function HostDashboard() {
   // monitor. Nothing here re-renders when the audience reacts.
   const {
     state, resolved, loading, error, status, closeReason, latency, attempt, send, sendGoLive,
-    reactions,
+    sendEnd, reactions,
   } = useLiveEvent();
 
   // Local capture state. Deliberately NOT server state: whether this host's camera is on is
@@ -297,6 +297,15 @@ export default function HostDashboard() {
     if (canHost && state.broadcast?.status !== "live") sendGoLive();
   }, [canHost, state.broadcast?.status, sendGoLive]);
 
+  // The event has ended, by this host's End Event or somebody else's: leave the studio. Leaving
+  // unmounts this page, which releases the camera, microphone and any screen share. Feedback is
+  // a viewer-only prompt (see components/watch/EventWatch.jsx), the host doesn't get one.
+  useEffect(() => {
+    if (state.ending !== "done" && state.ending !== "elsewhere") return;
+    if (state.ending === "elsewhere") notify.info("This event has ended, so you've left the studio.");
+    navigate("/");
+  }, [state.ending, navigate]);
+
   // Producer keyboard shortcuts. Skipped while typing so chat input never fires a control.
   useEffect(() => {
     const onKey = (e) => {
@@ -455,17 +464,15 @@ export default function HostDashboard() {
             }}
             onPause={() => send("broadcast.pause", {})}
             onResume={() => send("broadcast.resume", {})}
-            onEnd={() => {
-              send("broadcast.end", {});
-              // Release the camera/mic (this is also what stops LiveKit publishing,
-              // since useLiveKitPublish above is gated on media.active) and drop any
-              // active screen share, then leave — feedback is a viewer-only prompt
-              // (see components/watch/EventWatch.jsx), the host doesn't get one.
-              stopScreenShare();
-              setPreviewOn(false);
-              navigate("/");
+            // Leaving the studio waits for the server's confirmation (the effect above).
+            onEnd={sendEnd}
+            ending={state.ending === "pending"}
+            onEmergencyStop={() => {
+              if (!send("broadcast.emergency_stop", {})) {
+                notify.error("Not connected, so nothing was stopped. Try again once the connection is back.",
+                  { id: "live-error:broadcast.emergency_stop" });
+              }
             }}
-            onEmergencyStop={() => send("broadcast.emergency_stop", {})}
             onCountdown={(seconds) => send("broadcast.countdown", { seconds })}
             onRecord={() => send("recording.start", {})}
             onPauseRecord={() =>

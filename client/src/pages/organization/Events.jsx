@@ -15,7 +15,7 @@ import { ConsoleButton as Button } from "../../ui/Button";
 import Badge from "../../ui/Badge";
 import DataTable from "../../components/admin/DataTable";
 import { CONSOLE, actionStops, cx, focusRing } from "../../ui/tokens";
-import { STATUS_FILTER_OPTIONS, displayStatusOf, statusMeta, visLabel } from "../../data/events";
+import { ON_AIR_STATUSES, STATUS_FILTER_OPTIONS, UPCOMING_STATUSES, displayStatusOf, statusMeta, visLabel } from "../../data/events";
 import { dayKey, monthKey } from "../../data/eventCalendar";
 import { safeZone } from "../../data/eventTime";
 import { copyViewerLink } from "../../utils/viewerLink";
@@ -208,6 +208,19 @@ function Readiness({ event }) {
   return row(FiClock, "Checks in progress", CONSOLE.muted);
 }
 
+// What a day's dot says, from the status every other surface shows (displayStatusOf). The dot
+// used to be "live or else Scheduled", so a day whose only event had ended, been cancelled or
+// never started still read as Scheduled. Ended is a ring, not another colour, so it is told
+// apart without colour vision too. In priority order: a day shows its most current event.
+const DAY_MARKS = [
+  { key: "live", label: "Live", statuses: ON_AIR_STATUSES, dot: "bg-rose-500", today: "bg-rose-500" },
+  { key: "scheduled", label: "Scheduled", statuses: UPCOMING_STATUSES, dot: "bg-violet-500", today: "bg-white" },
+  { key: "ended", label: "Ended", statuses: ["ended", "archived"], dot: "border border-slate-400 dark:border-slate-300", today: "border border-white" },
+  { key: "off", label: "Cancelled or missed", statuses: ["cancelled", "missed"], dot: "bg-amber-500", today: "bg-amber-300", extra: true },
+  { key: "draft", label: "Draft", statuses: ["draft"], dot: "bg-slate-300 dark:bg-slate-500", today: "bg-white/60", extra: true },
+];
+const dayMark = (list) => DAY_MARKS.find((m) => list.some((e) => m.statuses.includes(displayStatusOf(e))));
+
 function MiniCalendar({ month: data, onOpen }) {
   const now = new Date();
   const first = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -228,6 +241,9 @@ function MiniCalendar({ month: data, onOpen }) {
   });
   const today = dayKey(now);
   const label = now.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  // Live, Scheduled and Ended are always explained; the rarer marks only in a month that has one.
+  const shown = new Set(Object.values(byDay).map((list) => dayMark(list)?.key));
+  const legend = DAY_MARKS.filter((m) => !m.extra || shown.has(m.key));
   return (
     <Panel title="Event calendar" subtitle={`${label} · your time zone`} action={<PanelLink to={`/organization/events?view=calendar&month=${monthKey(now)}`}>Open calendar</PanelLink>}>
       <div className="grid grid-cols-7 gap-y-1 text-center text-[12px]" aria-label={`Events in ${label}`}>
@@ -238,14 +254,14 @@ function MiniCalendar({ month: data, onOpen }) {
           if (!date) return <span key={`pad-${i}`} />;
           const k = dayKey(date);
           const list = byDay[k] || [];
-          const live = list.some((e) => ["live", "degraded"].includes(e.status));
+          const mark = dayMark(list);
           return (
             <button
               key={k}
               type="button"
               onClick={() => onOpen(list)}
               disabled={!list.length}
-              aria-label={`${date.toLocaleDateString("en-US", { month: "long", day: "numeric" })}${list.length ? `, ${list.length} event${list.length === 1 ? "" : "s"}` : ""}`}
+              aria-label={`${date.toLocaleDateString("en-US", { month: "long", day: "numeric" })}${list.length ? `, ${list.length} event${list.length === 1 ? "" : "s"}` : ""}${mark ? `, ${mark.label.toLowerCase()}` : ""}`}
               className={cx(
                 "relative mx-auto grid h-8 w-8 place-items-center rounded-lg font-medium",
                 focusRing,
@@ -253,16 +269,19 @@ function MiniCalendar({ month: data, onOpen }) {
               )}
             >
               {date.getDate()}
-              {list.length > 0 && (
-                <span aria-hidden="true" className={cx("absolute bottom-0.5 h-1 w-1 rounded-full", live ? "bg-rose-500" : k === today ? "bg-white" : "bg-violet-500")} />
+              {mark && (
+                <span aria-hidden="true" data-mark={mark.key} className={cx("absolute bottom-0.5 h-1.5 w-1.5 rounded-full", k === today ? mark.today : mark.dot)} />
               )}
             </button>
           );
         })}
       </div>
-      <p className={cx("mt-3 flex items-center gap-3 text-[11px]", CONSOLE.faint)}>
-        <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-rose-500" aria-hidden="true" /> Live</span>
-        <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-violet-500" aria-hidden="true" /> Scheduled</span>
+      <p className={cx("mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]", CONSOLE.faint)}>
+        {legend.map((m) => (
+          <span key={m.key} className="inline-flex items-center gap-1">
+            <span className={cx("h-1.5 w-1.5 rounded-full", m.dot)} aria-hidden="true" /> {m.label}
+          </span>
+        ))}
       </p>
       {data === null && <Footnote>This month&rsquo;s events couldn&rsquo;t be read.</Footnote>}
     </Panel>

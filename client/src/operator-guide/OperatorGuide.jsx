@@ -21,6 +21,7 @@ import { MicButton, VoiceStatus } from "../guide/voice/VoiceUI";
 import "./operator-guide.css";
 
 const MAX_CHARS = 2000;
+const NEW_CHAT_NOTICE_MS = 4000;
 export { OPEN_EVENT };
 
 function isShortcut(e) {
@@ -37,10 +38,13 @@ export default function OperatorGuide({ route, routeEventId }) {
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState("chat");
   const [draft, setDraft] = useState("");
+  // When "New conversation" was last pressed; the confirmation shows while it is recent.
+  const [startedAt, setStartedAt] = useState(null);
   const g = useOperatorGuide({ route, routeEventId, open });
   const launcherRef = useRef(null);
   const inputRef = useRef(null);
   const threadEnd = useRef(null);
+  const bodyRef = useRef(null);
   const pendingAsk = useRef(initialAsk);
 
   const close = useCallback(() => {
@@ -77,6 +81,24 @@ export default function OperatorGuide({ route, routeEventId }) {
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open]);
+
+  // "New conversation" always answers the click. On an empty chat there is nothing to clear, so
+  // the button looked dead: it now returns to the top of a fresh chat, puts the cursor in the
+  // box and says so. An effect, because the box only exists once the chat view is back.
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    inputRef.current?.focus();
+    const id = setTimeout(() => setStartedAt(null), NEW_CHAT_NOTICE_MS);
+    return () => clearTimeout(id);
+  }, [startedAt]);
+
+  const startNew = () => {
+    g.newConversation();
+    setView("chat");
+    setDraft("");
+    setStartedAt(Date.now());
+  };
 
   const { boot, send, selectEvent } = g;
   useEffect(() => {
@@ -127,7 +149,8 @@ export default function OperatorGuide({ route, routeEventId }) {
   const lastGuide = [...g.messages].reverse().find((m) => m.role === "guide" && m.intent !== "context.change");
   const unavailable = g.bootError && g.bootError.status !== 403 ? g.bootError.message : null;
   const isAdmin = !!g.boot?.user?.is_org_admin;
-  const count = g.attention?.count || 0;
+  const count = unavailable ? 0 : g.attention?.count || 0;
+  const status = unavailable ? "offline" : g.boot ? "online" : "connecting";
   const hidden = g.bootError?.status === 403;
 
   // The console launcher owns the bottom-right corner (order 0): it publishes its footprint so
@@ -170,7 +193,8 @@ export default function OperatorGuide({ route, routeEventId }) {
             expanded={expanded}
             setExpanded={setExpanded}
             onClose={close}
-            onNew={() => { g.newConversation(); setView("chat"); }}
+            onNew={startNew}
+            status={status}
             onSelectEvent={g.selectEvent}
             canSettings={isAdmin || !!unavailable}
           />
@@ -182,8 +206,12 @@ export default function OperatorGuide({ route, routeEventId }) {
             </p>
           )}
 
-          <div className="og-body">
-            {view === "settings" && <SettingsView onChanged={() => g.newConversation()} />}
+          {startedAt && view === "chat" && !unavailable && g.messages.length === 0 && (
+            <p className="og-new-chat" role="status">New chat started. Ask your first question below.</p>
+          )}
+
+          <div className="og-body" ref={bodyRef}>
+            {view === "settings" && <SettingsView onChanged={() => { g.newConversation(); g.refresh(); }} />}
             {view === "history" && (
               <HistoryView
                 activeId={g.conversationId}

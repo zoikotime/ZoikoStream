@@ -179,6 +179,66 @@ def test_readiness_gates_scale_with_impact():
         db.close()
 
 
+def _speaker(db, org, ev, name="vidya"):
+    tag = uuid.uuid4().hex[:8]
+    user = User(org_id=org.id, full_name=name, email=f"spk-{tag}@t.test",
+                username=f"spk{tag}", password_hash="x", role="viewer")
+    db.add(user)
+    db.flush()
+    db.add(EventAssignment(event_id=ev.id, user_id=user.id, role="speaker"))
+    db.flush()
+    return user
+
+
+def test_a_speaker_who_blocks_go_live_is_a_listed_blocker():
+    """Dec 23 report #2: Commercial & billing said "1 blocking" (an assigned speaker nobody had
+    invited) while the Preparation page said "00 Critical blockers". Go Live refuses that event,
+    so the readiness list has to name the same reasons, and the same number of them."""
+    from app.crud import commercial as commercial_crud
+
+    db = SessionLocal()
+    try:
+        admin, org = _admin(db), _org(db)
+        ev = _event(db, org, admin)
+        assert not any(g["key"].startswith("speaker") for g in ops.readiness_for(db, ev)["gates"]), (
+            "an event with no speakers has nothing to wait for")
+
+        _speaker(db, org, ev)
+        refusal = commercial_crud.golive_block_reason(db, ev)
+        assert refusal and "vidya" in refusal
+        gates = [g for g in ops.readiness_for(db, ev)["gates"] if g["key"].startswith("speaker")]
+        assert [g["label"] for g in gates] == [f"Speaker readiness: {r}" for r in refusal.split("; ")]
+        assert all(g["required"] and not g["passed"] for g in gates)
+
+        # The Events list column reads the same gates, so the two can never disagree.
+        single, listed = ops.readiness_for(db, ev), ops.readiness_many(db, [ev])[ev.id]
+        assert listed["blockers"] == sum(1 for g in single["gates"] if g["required"] and not g["passed"])
+        assert listed["verdict"] == single["verdict"] == "blocked"
+    finally:
+        db.rollback()
+        db.close()
+
+
+def test_organization_pages_never_repeat_or_drop_a_row():
+    """Dec 23 report #15: the console now reads every page, so rows created in the same instant
+    must have one fixed order across pages."""
+    from app.crud import admin as admin_crud
+
+    db = SessionLocal()
+    try:
+        tag = f"same-instant-{uuid.uuid4().hex[:8]}"
+        made = {_org(db, name=f"{tag}-{i}", created_at=NOW).id for i in range(5)}
+        seen = []
+        for page in range(1, 6):
+            out = admin_crud.list_organizations(db, q=tag, page=page, page_size=1)
+            items = out["items"] if isinstance(out, dict) else out[0]
+            seen += [o["id"] if isinstance(o, dict) else o.id for o in items]
+        assert len(seen) == 5 and {str(i) for i in seen} == {str(i) for i in made}
+    finally:
+        db.rollback()
+        db.close()
+
+
 def test_high_impact_only_and_suspended_account():
     db = SessionLocal()
     try:

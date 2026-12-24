@@ -27,6 +27,7 @@ Run: `pytest test_golive_lifecycle.py`
 """
 
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,6 +38,7 @@ import app.main as main_module
 from app.db import SessionLocal
 from app.models import (
     ORG_STATE_ACTIVE,
+    AuditLog,
     BroadcastSession,
     Event,
     EventAssignment,
@@ -245,6 +247,197 @@ def test_end_event_closes_everything(host_event):
     assert final["event_status"] == "ended", f"event did not end: {final}"
     assert final["open_sessions"] == 0, "a BroadcastSession remained open after End Event"
     assert final["active_recordings"] == 0, "a recording remained active after End Event"
+
+
+def test_emergency_stop_before_going_live_cancels_the_countdown(host_event):
+    """Dec 23 report #3: Emergency stop during a countdown answered "There's no broadcast to end"
+    and left the countdown in place, so the console went on to Go Live anyway."""
+    client = TestClient(main_module.app)
+    url = _url(host_event["event_id"], host_event["host_token"])
+    with client.websocket_connect(url) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.countdown", "payload": {"seconds": 60}})
+        assert _drain_for(ws, "broadcast", "broadcast.countdown") is not None
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        stopped = _drain_for(ws, "broadcast", "broadcast.stopped")
+        assert stopped is not None and "countdown" in stopped["data"]["message"]
+
+    # A console opened afterwards must not find the old deadline and act on it.
+    with client.websocket_connect(url) as ws:
+        assert not ws.receive_json()["data"]["countdown_until"]
+
+    state = _db_state(host_event["event_id"])
+    assert state["event_status"] == "published", "the event itself is untouched and can still go live"
+    assert state["sessions"] == 0
+
+
+def test_a_countdown_is_spent_once_the_event_is_live(host_event):
+    """Audit, Dec 24: the deadline stayed behind after Go Live, so a console refreshed before it
+    passed showed "Going live in" over a live event and, if the host had paused, resumed it."""
+    client = TestClient(main_module.app)
+    url = _url(host_event["event_id"], host_event["host_token"])
+    with client.websocket_connect(url) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.countdown", "payload": {"seconds": 60}})
+        frame = _drain_for(ws, "broadcast", "broadcast.countdown")
+        assert frame["data"]["seconds"] == 60, "the console counts this down, not the deadline"
+    with client.websocket_connect(url) as ws:
+        snap = ws.receive_json()
+        # What a refreshed console works from: the deadline and this server's time, side by side.
+        left = datetime.fromisoformat(snap["data"]["countdown_until"]).timestamp() - snap["ts"]
+        assert 0 < left <= 60
+        ws.send_json({"action": "broadcast.golive", "payload": {}})
+        assert _drain_for(ws, "broadcast", "broadcast.update") is not None
+    with client.websocket_connect(url) as ws:
+        assert not ws.receive_json()["data"]["countdown_until"]
+
+
+# ── Emergency stop on an event left live with no broadcast ────────────────────────────────
+
+def _strand(host_event, status="live"):
+    """Leave the event the way services/broadcast._retire_stale_session does: its session closed
+    by the platform, Event.status untouched."""
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        db.add(BroadcastSession(event_id=host_event["event_id"], org_id=host_event["org_id"],
+                                status="ended", started_at=now, ended_at=now,
+                                ended_reason="stale_event"))
+        db.execute(update(Event).where(Event.id == host_event["event_id"]).values(status=status))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _emergency_audit(event_id):
+    db = SessionLocal()
+    try:
+        return db.scalars(select(AuditLog).where(
+            AuditLog.action == "live.broadcast.emergency_stop",
+            AuditLog.target_id == str(event_id)).order_by(AuditLog.created_at)).all()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("status", ["live", "degraded"])
+def test_emergency_stop_ends_an_event_left_live_with_no_broadcast(host_event, status):
+    """Audit, Dec 24: the host was told "Nothing was on air" while the event stayed live for
+    every viewer, with End Event unavailable and nothing else that would ever end it."""
+    _strand(host_event, status)
+    client = TestClient(main_module.app)
+    url = _url(host_event["event_id"], host_event["host_token"])
+    with client.websocket_connect(url) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        # Viewers and every console learn it the way they learn of any other end.
+        ended = _drain_for(ws, "broadcast", "broadcast.update")
+        assert (ended["data"]["status"], ended["data"]["ended_reason"]) == ("ended", "emergency_stop")
+        message = _drain_for(ws, "broadcast", "broadcast.stopped")["data"]["message"]
+        assert "marked live" in message and "ended" in message
+        assert "Nothing was on air" not in message
+
+    state = _db_state(host_event["event_id"])
+    assert state["event_status"] == "ended" and state["open_sessions"] == 0
+    [entry] = _emergency_audit(host_event["event_id"])
+    assert entry.meta["event_ended"] is True and entry.meta["on_air"] is False
+
+    # Pressed again, there is nothing left to end, and the answer says that instead.
+    with client.websocket_connect(url) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        assert "Nothing was on air" in _drain_for(ws, "broadcast", "broadcast.stopped")["data"]["message"]
+    assert _db_state(host_event["event_id"])["event_status"] == "ended"
+
+
+@pytest.mark.parametrize("status", ["draft", "scheduled", "ready_to_arm", "armed", "cancelled"])
+def test_emergency_stop_never_moves_an_event_that_is_not_on_air(host_event, status):
+    _strand(host_event, status)
+    client = TestClient(main_module.app)
+    with client.websocket_connect(_url(host_event["event_id"], host_event["host_token"])) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        assert "Nothing was on air" in _drain_for(ws, "broadcast", "broadcast.stopped")["data"]["message"]
+    assert _db_state(host_event["event_id"])["event_status"] == status
+    assert _emergency_audit(host_event["event_id"])[0].meta["event_ended"] is False
+
+
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("status", ["published", "live"])
+def test_emergency_stop_only_says_the_room_was_closed_when_it_was(host_event, monkeypatch, status, closed):
+    """Closing the room fails when the media server can't be reached. The event still stops, but
+    the host must not be told people were disconnected when they may not have been."""
+    from app.services import broadcast as bc
+
+    async def close_room(_room):
+        return closed
+
+    monkeypatch.setattr(bc.livekit, "close_room", close_room)
+    if status == "live":
+        _strand(host_event, status)
+    client = TestClient(main_module.app)
+    with client.websocket_connect(_url(host_event["event_id"], host_event["host_token"])) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        message = _drain_for(ws, "broadcast", "broadcast.stopped")["data"]["message"]
+    assert ("room was closed" in message) is closed
+    assert _db_state(host_event["event_id"])["event_status"] == ("ended" if status == "live" else status)
+    assert _emergency_audit(host_event["event_id"])[0].meta["room_closed"] is closed
+
+
+def test_a_non_host_cannot_end_a_stranded_event(host_event):
+    _strand(host_event)
+    client = TestClient(main_module.app)
+    with client.websocket_connect(_url(host_event["event_id"], host_event["viewer_token"])) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        assert "host" in _drain_for(ws, "moderator", "error")["data"]["message"].lower()
+    assert _db_state(host_event["event_id"])["event_status"] == "live"
+
+
+def test_a_stranded_event_can_still_be_resumed_instead(host_event):
+    """Ending is the host's choice, not the only way out: Go Live opens a new broadcast."""
+    _strand(host_event)
+    client = TestClient(main_module.app)
+    with client.websocket_connect(_url(host_event["event_id"], host_event["host_token"])) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.golive", "payload": {}})
+        assert _drain_for(ws, "broadcast", "broadcast.update")["data"]["status"] == "live"
+    state = _db_state(host_event["event_id"])
+    assert state["event_status"] == "live" and state["open_sessions"] == 1
+
+
+def test_emergency_stop_sees_a_broadcast_that_started_at_the_same_moment(host_event, monkeypatch):
+    """The first look finds no session because a colleague's Go Live is still committing. It must
+    stop that broadcast properly, not mistake the event for a stranded one."""
+    from app.services import broadcast as bc
+
+    client = TestClient(main_module.app)
+    with client.websocket_connect(_url(host_event["event_id"], host_event["host_token"])) as ws:
+        ws.receive_json()
+        ws.send_json({"action": "broadcast.golive", "payload": {}})
+        assert _drain_for(ws, "broadcast", "broadcast.update") is not None
+
+        real, looks = bc._current_session, []
+
+        def late(db, ctx):
+            looks.append(1)
+            return None if len(looks) == 1 else real(db, ctx)
+
+        monkeypatch.setattr(bc, "_current_session", late)
+        # The recording lookup and the stop itself are the only callers on this path.
+        monkeypatch.setattr(bc, "_stop_recording_rows", _no_recordings)
+        ws.send_json({"action": "broadcast.emergency_stop", "payload": {}})
+        ended = _drain_for(ws, "broadcast", "broadcast.update")
+        assert ended["data"]["status"] == "ended" and ended["data"]["id"], "the real session was ended"
+
+    monkeypatch.undo()
+    assert len(looks) >= 2
+    state = _db_state(host_event["event_id"])
+    assert state["event_status"] == "ended" and state["open_sessions"] == 0
+
+
+async def _no_recordings(_ctx, _now):
+    return []
 
 
 def test_a_non_host_cannot_end_the_broadcast(host_event):
