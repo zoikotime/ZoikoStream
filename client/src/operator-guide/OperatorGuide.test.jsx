@@ -159,6 +159,28 @@ describe("launcher and panel", () => {
     const user = setup({ bootError: { response: { status: 503, data: { code: "OPGUIDE_UNAVAILABLE", message: "Guide is temporarily unavailable. Core ZoikoStream controls remain available." } } } });
     const panel = await openPanel(user);
     expect(within(panel).getByRole("alert")).toHaveTextContent("Core ZoikoStream controls remain available.");
+    // …and the header no longer claims Guide is Online (QA 2026-12-23, bug #14).
+    expect(within(panel).getByRole("status")).toHaveTextContent(/Offline/);
+    expect(within(panel).getByRole("status")).not.toHaveTextContent(/Online/);
+  });
+
+  it("the header badge follows the Guide enabled switch", async () => {
+    const SETTINGS = { enabled: true, editable: true, capabilities: [{ key: "docs_qa", label: "Documentation Q&A", enabled: true }], governance: [] };
+    const base = api.get.getMockImplementation();
+    const user = setup();
+    api.get.mockImplementation((url) => (url.endsWith("/settings") ? Promise.resolve({ data: SETTINGS })
+      : url.endsWith("/audit") || url.includes("/audit?") ? Promise.resolve({ data: { items: [], next_before_id: null } })
+      : base(url)));
+    api.put.mockResolvedValueOnce({ data: { ...SETTINGS, enabled: false } });
+    api.put.mockResolvedValueOnce({ data: SETTINGS });
+    const panel = await openPanel(user);
+    expect(within(panel).getByRole("status")).toHaveTextContent("Online");
+    await user.click(within(panel).getByRole("button", { name: "Guide settings" }));
+    const toggle = await within(panel).findByRole("switch", { name: "Guide enabled" });
+    await user.click(toggle);
+    await waitFor(() => expect(within(panel).getByRole("status")).toHaveTextContent(/Offline/));
+    await user.click(within(panel).getByRole("switch", { name: "Guide enabled" }));
+    await waitFor(() => expect(within(panel).getByRole("status")).toHaveTextContent("Online"));
   });
 });
 
@@ -472,5 +494,49 @@ describe("Live Mode (§6.9, §17)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// QA 2026-12-23, bug #10: the "+" button looked dead. It cleared the thread, but a reply still on
+// its way for the old conversation landed in the new one (and the composer stayed locked).
+describe("new conversation", () => {
+  const composer = () => screen.getByRole("textbox", { name: /ask/i });
+  const ask = async (user, text) => { await user.type(composer(), `${text}{Enter}`); };
+
+  it("clears the thread, the draft and the pending state, and focuses the composer", async () => {
+    api.post.mockResolvedValueOnce({ data: READINESS });
+    const user = setup();
+    const panel = await openPanel(user);
+    await ask(user, "Is this event ready?");
+    await waitFor(() => expect(within(panel).queryAllByText(/gate\(s\) are not met/).length).toBeGreaterThan(0));
+    await user.type(composer(), "half-typed question");
+    await user.click(within(panel).getByRole("button", { name: "New conversation" }));
+    expect(within(panel).queryAllByText(/gate\(s\) are not met/)).toHaveLength(0);
+    expect(within(panel).getByText("What needs attention?")).toBeInTheDocument();
+    expect(composer()).toHaveValue("");
+    expect(composer()).toHaveFocus();
+  });
+
+  it("drops a reply that arrives after the user started a new conversation", async () => {
+    let resolveSend;
+    api.post.mockImplementationOnce(() => new Promise((r) => { resolveSend = r; }));
+    const user = setup();
+    const panel = await openPanel(user);
+    await ask(user, "Is this event ready?");
+    await user.click(within(panel).getByRole("button", { name: "New conversation" }));
+    await act(async () => { resolveSend({ data: READINESS }); });
+    expect(within(panel).queryAllByText(/gate\(s\) are not met/)).toHaveLength(0);
+    expect(within(panel).getByText("What needs attention?")).toBeInTheDocument();
+  });
+
+  it("is ready for a fresh question straight after (not left waiting on the old reply)", async () => {
+    api.post.mockImplementationOnce(() => new Promise(() => {})); // the old reply never arrives
+    const user = setup();
+    const panel = await openPanel(user);
+    await ask(user, "first question");
+    await user.click(within(panel).getByRole("button", { name: "New conversation" }));
+    api.post.mockResolvedValueOnce({ data: READINESS });
+    await ask(user, "Is this event ready?");
+    await waitFor(() => expect(within(panel).queryAllByText(/gate\(s\) are not met/).length).toBeGreaterThan(0));
   });
 });

@@ -38,7 +38,7 @@ function EventSelect({ context, onSelect }) {
   );
 }
 
-export default function Header({ titleId, context, view, setView, expanded, setExpanded, onClose, onNew, onSelectEvent, canSettings }) {
+export default function Header({ titleId, context, online = true, view, setView, expanded, setExpanded, onClose, onNew, onSelectEvent, canSettings }) {
   const crumbs = [context?.organization?.name, context?.workspace].filter(Boolean);
   return (
     <header className="og-head">
@@ -50,8 +50,10 @@ export default function Header({ titleId, context, view, setView, expanded, setE
           <div className="og-ident">
             <h2 id={titleId}>Zoiko Stream Guide</h2>
             <p className="og-status" role="status">
-              <span className="og-dot" aria-hidden="true" />
-              {context?.environment === "test" ? "Online · Test environment" : "Online"}
+              <span className={`og-dot${online ? "" : " og-dot--off"}`} aria-hidden="true" />
+              {online
+                ? (context?.environment === "test" ? "Online · Test environment" : "Online")
+                : "Offline"}
             </p>
           </div>
         </div>
