@@ -22,10 +22,10 @@ afterEach(() => {
 });
 
 describe("speech to text", () => {
-  it("configures one en-GB, single-shot recogniser and shows listening state", () => {
+  it("configures one en-IN, single-shot recogniser and shows listening state", () => {
     const { result } = renderHook(() => useVoice({ onTranscript: vi.fn() }));
     act(() => result.current.toggleMic());
-    expect(rec).toMatchObject({ lang: "en-GB", continuous: false, interimResults: false, maxAlternatives: 1 });
+    expect(rec).toMatchObject({ lang: "en-IN", continuous: false, interimResults: false, maxAlternatives: 1 });
     expect(result.current.listening).toBe(true);
     expect(result.current.status).toBe("🎙️ Listening… speak now");
   });
@@ -133,5 +133,29 @@ describe("useSpokenReplies", () => {
     const { rerender } = renderHook(({ e }) => useSpokenReplies(e, speak), { initialProps: { e: [] } });
     rerender({ e: [1, 2, 3, 4].map((id) => ({ id, text: "x" })) });
     expect(speak).not.toHaveBeenCalled();
+  });
+});
+
+describe("interim results", () => {
+  it("sends one message per mic press, never the interim guesses", () => {
+    const onTranscript = vi.fn();
+    const { result } = renderHook(() => useVoice({ onTranscript }));
+    act(() => result.current.toggleMic());
+    act(() => rec.onstart?.());
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope" }], { isFinal: false })] }));
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope to jo" }], { isFinal: false })] }));
+    expect(onTranscript).not.toHaveBeenCalled();
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "Hope to join an event" }], { isFinal: true })] }));
+    act(() => rec.onend());
+    expect(onTranscript).toHaveBeenCalledTimes(1);
+    expect(onTranscript).toHaveBeenCalledWith("Hope to join an event");
+  });
+  it("falls back to the last interim text if the session ends with no final", () => {
+    const onTranscript = vi.fn();
+    const { result } = renderHook(() => useVoice({ onTranscript }));
+    act(() => result.current.toggleMic());
+    act(() => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: "show events" }], { isFinal: false })] }));
+    act(() => rec.onend());
+    expect(onTranscript).toHaveBeenCalledWith("show events");
   });
 });

@@ -2,7 +2,8 @@
 // backend). Pure functions plus thin guards, so they are unit-testable and safe where the API
 // is missing (SSR, jsdom, older browsers).
 
-export const LANG = "en-GB";
+export const LANG = "en-GB"; // read-aloud voice
+export const RECOGNITION_LANG = "en-IN"; // what the mic listens for (Indian English)
 
 export function getRecognitionCtor() {
   if (typeof window === "undefined") return null;

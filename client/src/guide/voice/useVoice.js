@@ -6,7 +6,7 @@
 //
 // `active` false (chat closed or minimised) cancels speech and stops the microphone.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { LANG, cancelSpeech, getRecognitionCtor, getSynth, pickVoice, speakText } from "./speech";
+import { RECOGNITION_LANG, cancelSpeech, getRecognitionCtor, getSynth, pickVoice, speakText } from "./speech";
 
 const MUTE_KEY = "zs.guide.voiceMuted";
 
@@ -34,6 +34,8 @@ export default function useVoice({ onTranscript, active = true } = {}) {
   const [playing, setPlaying] = useState(null); // key of the message being read aloud
 
   const recRef = useRef(null);
+  const sentRef = useRef(false); // this mic press has already produced its message
+  const interimRef = useRef("");
   const voiceRef = useRef(null);
   const mutedRef = useRef(muted);
   const playingRef = useRef(null);
@@ -103,21 +105,40 @@ export default function useVoice({ onTranscript, active = true } = {}) {
     const SR = getRecognitionCtor();
     if (!SR) return null;
     const rec = new SR();
-    rec.lang = LANG;
+    rec.lang = RECOGNITION_LANG;
     rec.continuous = false;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
+    // One mic press sends one message. Some browsers report interim guesses ("How", "Hope to
+    // jo") even with interimResults off: only a final result is sent, and an interim one only
+    // if the session ends without ever producing a final.
+    const deliver = (text) => {
+      if (sentRef.current || !text) return;
+      sentRef.current = true;
+      flashStatus(`✅ Heard: "${text}"`, 0);
+      transcriptRef.current?.(text);
+    };
     rec.onstart = () => {
+      sentRef.current = false;
+      interimRef.current = "";
       setListening(true);
       flashStatus("🎙️ Listening… speak now", 0);
     };
     rec.onresult = (e) => {
-      const text = (e.results?.[0]?.[0]?.transcript || "").trim();
-      if (!text) return;
-      flashStatus(`✅ Heard: "${text}"`, 0);
-      transcriptRef.current?.(text);
+      let finalText = "";
+      let interim = "";
+      for (let i = e.resultIndex || 0; i < (e.results?.length || 0); i += 1) {
+        const r = e.results[i];
+        const t = (r?.[0]?.transcript || "").trim();
+        if (!t) continue;
+        if (r.isFinal === false) interim = t;
+        else finalText = `${finalText} ${t}`.trim();
+      }
+      if (finalText) deliver(finalText);
+      else if (interim) interimRef.current = interim;
     };
     rec.onend = () => {
+      deliver(interimRef.current);
       setListening(false);
       window.clearTimeout(statusTimer.current);
       statusTimer.current = window.setTimeout(() => setStatusText(""), 3000);
