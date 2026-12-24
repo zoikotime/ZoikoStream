@@ -48,10 +48,23 @@ const selectCls = CONSOLE.select;
 
 const gb = (n) => `${Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
 
+// Every organization, walked page by page at the API's maximum (as Users.jsx does). The counters,
+// search, filters and export below all work on this list, so it has to be the whole list: with
+// the first 100 only, "Total" stopped at 100 and older organizations could not be found at all.
+async function fetchAllOrganizations() {
+  const byId = new Map();   // keyed, so a row that shifts between pages is counted once
+  for (let page = 1; ; page += 1) {
+    const { data } = await api.get("/admin/organizations", { params: { page, page_size: 100 } });
+    const items = data.items || [];
+    items.forEach((o) => byId.set(o.id, o));
+    if (!items.length || page * 100 >= (data.total ?? 0)) return [...byId.values()];
+  }
+}
+
 function useOrgsData() {
   return useApi(() =>
     Promise.all([
-      api.get("/admin/organizations", { params: { page_size: 100 } }).then((r) => r.data.items),
+      fetchAllOrganizations(),
       api.get("/admin/plans").then((r) => r.data),
     ]).then(([organizations, plans]) => ({ organizations, plans }))
   );

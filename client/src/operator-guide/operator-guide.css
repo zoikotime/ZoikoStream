@@ -117,8 +117,10 @@ html[data-guide-yield] .og-launcher {
 .og-ident { min-width: 0; }
 .og-ident h2 { margin: 0; color: #fff; font-size: 17px; line-height: 22px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
 .og-status { display: flex; align-items: center; gap: 8px; margin: 0; color: #dbe2f5; font-size: 13px; line-height: 18px; }
-.og-dot--off { background: #94a3b8 !important; box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.25) !important; }
 .og-dot { width: 10px; height: 10px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2); }
+.og-dot--offline { background: #94a3b8; box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.2); }
+.og-dot--connecting { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2); }
+.og-new-chat { margin: 0; padding: 8px 14px; font-size: 13px; background: var(--og-ok-soft); color: var(--og-ok); }
 .og-head-tools { display: flex; gap: 2px; }
 .og-head .og-icon-btn { color: #dbe2f5; }
 .og-head .og-icon-btn:hover, .og-head .og-icon-btn[aria-pressed="true"] { background: rgba(255, 255, 255, 0.1); color: #fff; }
@@ -302,7 +304,7 @@ html[data-guide-yield] .og-launcher {
 .og-fixed { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; color: var(--og-muted); font-size: 13px; }
 .og-fixed li { display: flex; align-items: center; gap: 6px; }
 .og-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.og-table th, .og-table td { padding: 6px 4px; text-align: left; border-bottom: 1px solid var(--og-border); vertical-align: top; overflow-wrap: anywhere; }
+.og-table th, .og-table td { padding: 6px 4px; text-align: left; border-bottom: 1px solid var(--og-border); vertical-align: top; }
 .og-table th { color: var(--og-muted); font-weight: 600; }
 
 .og-muted { color: var(--og-muted); }

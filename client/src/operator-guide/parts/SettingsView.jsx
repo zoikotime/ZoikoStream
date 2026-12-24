@@ -48,7 +48,7 @@ function AuditList() {
   );
 }
 
-export default function SettingsView({ onChanged, onEnabled }) {
+export default function SettingsView({ onChanged }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -56,10 +56,6 @@ export default function SettingsView({ onChanged, onEnabled }) {
   useEffect(() => {
     opGuide.settings().then(setData).catch((e) => setError(guideErrorMessage(e)));
   }, []);
-  // The header's Online / Offline badge follows this switch (QA 2026-12-23, bug #14).
-  useEffect(() => {
-    if (data) onEnabled?.(!!data.enabled);
-  }, [data, onEnabled]);
 
   const save = async (body) => {
     setSaving(true);

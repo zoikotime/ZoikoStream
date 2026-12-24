@@ -179,8 +179,8 @@ export default function EventRail({ event, eventId, readiness, state, collapsed,
                       gated: c.gated,
                       to,
                       current: childCurrent(c),
-                      // Scrolls now only when the URL will not change; otherwise the section's
-                      // useHashScroll does, after navigating (workspace.scrollForSamePageLink).
+                      // Scrolls now only for a top-of-page link already open; otherwise the
+                      // section's useHashScroll does, after navigating.
                       onClick: (e) => {
                         onNavigate?.(e);
                         scrollForSamePageLink(here, to);

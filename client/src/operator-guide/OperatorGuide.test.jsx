@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, render, screen, within, waitFor } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { act, cleanup, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -56,13 +56,18 @@ const PROPOSAL = {
   impact: ["Chat will be unavailable to viewers."], confirm_label: "Confirm: Turn off chat", cancel_label: "Cancel",
 };
 
-function setup({ boot = BOOT, bootError = null } = {}) {
+function setupServer(boot, bootError = null, slow = false) {
   api.get.mockImplementation((url) => {
+    if (slow) return new Promise(() => {});
     if (url.endsWith("/bootstrap")) return bootError ? Promise.reject(bootError) : Promise.resolve({ data: boot });
     if (url.endsWith("/context/events")) return Promise.resolve({ data: { items: [EVENT] } });
     if (url.endsWith("/attention")) return Promise.resolve({ data: boot.attention });
     return Promise.resolve({ data: {} });
   });
+}
+
+function setup({ boot = BOOT, bootError = null, slow = false } = {}) {
+  setupServer(boot, bootError, slow);
   const user = userEvent.setup();
   render(
     <MemoryRouter initialEntries={["/organization/events"]}>
@@ -163,24 +168,225 @@ describe("launcher and panel", () => {
     expect(within(panel).getByRole("status")).toHaveTextContent(/Offline/);
     expect(within(panel).getByRole("status")).not.toHaveTextContent(/Online/);
   });
+});
 
-  it("the header badge follows the Guide enabled switch", async () => {
-    const SETTINGS = { enabled: true, editable: true, capabilities: [{ key: "docs_qa", label: "Documentation Q&A", enabled: true }], governance: [] };
-    const base = api.get.getMockImplementation();
+// Dec 23 report #10: "+" gave no visible response.
+describe("new conversation", () => {
+  const plus = (panel) => within(panel).getByRole("button", { name: "New conversation" });
+
+  it("on an empty chat: clears the draft, focuses the box and says a new chat started", async () => {
     const user = setup();
-    api.get.mockImplementation((url) => (url.endsWith("/settings") ? Promise.resolve({ data: SETTINGS })
-      : url.endsWith("/audit") || url.includes("/audit?") ? Promise.resolve({ data: { items: [], next_before_id: null } })
-      : base(url)));
-    api.put.mockResolvedValueOnce({ data: { ...SETTINGS, enabled: false } });
-    api.put.mockResolvedValueOnce({ data: SETTINGS });
     const panel = await openPanel(user);
-    expect(within(panel).getByRole("status")).toHaveTextContent("Online");
+    const box = within(panel).getByLabelText("Ask Guide");
+    await user.type(box, "half a question");
+    await user.click(plus(panel));
+    expect(within(panel).getByText(/new chat started/i)).toBeInTheDocument();
+    expect(within(panel).getByLabelText("Ask Guide")).toHaveValue("");
+    expect(within(panel).getByLabelText("Ask Guide")).toHaveFocus();
+  });
+
+  it("clears the thread, and the next question starts a new conversation", async () => {
+    const user = setup();
+    api.post.mockResolvedValue({ data: READINESS });
+    const panel = await openPanel(user);
+    await user.type(within(panel).getByLabelText("Ask Guide"), "ready?{Enter}");
+    await within(panel).findAllByText(/Not yet\. 1 gate/);
+    await user.click(plus(panel));
+    expect(panel.querySelector(".og-msg")).toBeNull();
+    await user.type(within(panel).getByLabelText("Ask Guide"), "again?{Enter}");
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1].conversation_id).toBeUndefined();
+    expect(within(panel).queryByText(/new chat started/i)).not.toBeInTheDocument();
+  });
+
+  it("works from the history view and from settings, bringing the chat back", async () => {
+    const user = setup();
+    const panel = await openPanel(user);
+    await user.click(within(panel).getByRole("button", { name: "Conversation history" }));
+    expect(within(panel).queryByLabelText("Ask Guide")).not.toBeInTheDocument();
+    await user.click(plus(panel));
+    expect(within(panel).getByLabelText("Ask Guide")).toHaveFocus();
+  });
+
+  it("drops an answer still on its way to the previous chat", async () => {
+    const user = setup();
+    let answer;
+    api.post.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const panel = await openPanel(user);
+    await user.type(within(panel).getByLabelText("Ask Guide"), "ready?{Enter}");
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    await user.click(plus(panel));
+    await act(async () => answer({ data: READINESS }));
+    expect(panel.querySelector(".og-msg")).toBeNull();
+    // ...and the new chat is not left waiting for it.
+    await user.type(within(panel).getByLabelText("Ask Guide"), "new one");
+    expect(within(panel).getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+});
+
+// Dec 23 report #14: the header said "Online" while "Guide enabled" was unchecked.
+describe("the header's status", () => {
+  const OFF = { response: { status: 503, data: { code: "OPGUIDE_UNAVAILABLE", message: "Guide is turned off for this organization." } } };
+  const status = (panel) => panel.querySelector(".og-status").textContent;
+
+  it("is Online when Guide can answer and Offline when it is off", async () => {
+    let panel = await openPanel(setup());
+    await waitFor(() => expect(status(panel)).toBe("Online"));
+    cleanup();
+    panel = await openPanel(setup({ bootError: OFF }));
+    await waitFor(() => expect(status(panel)).toBe("Offline"));
+  });
+
+  it("follows the Guide enabled switch as soon as it is saved, both ways", async () => {
+    const user = setup();
+    let enabled = true;
+    const settings = () => ({ enabled, editable: true, capabilities: [], governance: [] });
+    const { getMockImplementation } = api.get;
+    const base = getMockImplementation.call(api.get);
+    api.get.mockImplementation((url) => {
+      if (url.endsWith("/bootstrap") && !enabled) return Promise.reject(OFF);
+      if (url.endsWith("/settings")) return Promise.resolve({ data: settings() });
+      if (url.includes("/audit")) return Promise.resolve({ data: { items: [], next_before_id: null } });
+      return base(url);
+    });
+    api.put.mockImplementation((_url, body) => {
+      enabled = body.enabled;
+      return Promise.resolve({ data: settings() });
+    });
+    const panel = await openPanel(user);
+    await waitFor(() => expect(status(panel)).toBe("Online"));
     await user.click(within(panel).getByRole("button", { name: "Guide settings" }));
-    const toggle = await within(panel).findByRole("switch", { name: "Guide enabled" });
-    await user.click(toggle);
-    await waitFor(() => expect(within(panel).getByRole("status")).toHaveTextContent(/Offline/));
+    await user.click(await within(panel).findByRole("switch", { name: "Guide enabled" }));
+    await waitFor(() => expect(status(panel)).toBe("Offline"));
     await user.click(within(panel).getByRole("switch", { name: "Guide enabled" }));
-    await waitFor(() => expect(within(panel).getByRole("status")).toHaveTextContent("Online"));
+    await waitFor(() => expect(status(panel)).toBe("Online"));
+  });
+
+  // Pre-push audit, Dec 24 2026: the header went on saying Online on a page left open after
+  // somebody else had turned Guide off, even once a question had been refused.
+  describe("while the page stays open", () => {
+    const MINUTE = 60_000;
+    const calls = (end) => api.get.mock.calls.filter(([url]) => url.endsWith(end)).length;
+    const wait = (ms) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const composer = (panel) => within(panel).queryByLabelText("Ask Guide");
+    let server;
+
+    // `server.answer` is what every Guide read gets from now on: a failure, or null for normal.
+    async function openWith({ boot = BOOT } = {}) {
+      const user = setup({ boot });
+      const normal = api.get.getMockImplementation();
+      server = { answer: null };
+      api.get.mockImplementation((url, options) => (server.answer ? Promise.reject(server.answer) : normal(url, options)));
+      const panel = await openPanel(user);
+      await waitFor(() => expect(status(panel)).toBe("Online"));
+      return { user, panel };
+    }
+
+    beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+
+    it("goes Offline when somebody else turns Guide off, and Online when they turn it back on", async () => {
+      const { user, panel } = await openWith();
+      api.post.mockResolvedValueOnce({ data: guideMessage({ answer: "All clear." }) });
+      await user.type(composer(panel), "status?{Enter}");
+      await within(panel).findByText("All clear.", { selector: ".og-answer" });
+
+      server.answer = OFF;
+      await wait(MINUTE);
+      expect(status(panel)).toBe("Offline");
+      expect(within(panel).getByRole("alert")).toHaveTextContent("turned off for this organization");
+      expect(composer(panel)).toBeNull();
+
+      server.answer = null;
+      await wait(MINUTE);
+      expect(status(panel)).toBe("Online");
+      expect(within(panel).getByText("All clear.", { selector: ".og-answer" })).toBeInTheDocument();
+    });
+
+    it("goes Offline as soon as a question is refused because Guide is off", async () => {
+      const { user, panel } = await openWith();
+      server.answer = OFF;
+      api.post.mockRejectedValueOnce(OFF);
+      await user.type(composer(panel), "status?{Enter}");
+      await waitFor(() => expect(status(panel)).toBe("Offline"));
+      expect(within(panel).getAllByRole("alert")).toHaveLength(1);
+    });
+
+    it("notices as soon as the tab is looked at again, not a minute later", async () => {
+      const { panel } = await openWith();
+      server.answer = OFF;
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+      await waitFor(() => expect(status(panel)).toBe("Offline"));
+    });
+
+    it("asks again when Guide is reopened while Offline", async () => {
+      const { user, panel } = await openWith();
+      server.answer = OFF;
+      await wait(MINUTE);
+      expect(status(panel)).toBe("Offline");
+      await user.keyboard("{Control>}.{/Control}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      server.answer = null;
+      const again = await openPanel(user);
+      await waitFor(() => expect(status(again)).toBe("Online"));
+    });
+
+    it.each([
+      ["a dropped connection", new Error("Network Error")],
+      ["a server error", { response: { status: 500, data: { detail: "boom" } } }],
+      ["a gateway's own 503", { response: { status: 503, data: "Service Unavailable" } }],
+      ["a slow tool", { response: { status: 504, data: { code: "OPGUIDE_TIMEOUT", message: "Too slow." } } }],
+    ])("stays Online through %s: that is not Guide being off", async (_label, failure) => {
+      const { user, panel } = await openWith();
+      server.answer = failure;
+      api.post.mockRejectedValueOnce(failure);
+      await user.type(composer(panel), "status?{Enter}");
+      expect(await within(panel).findByRole("alert")).toBeInTheDocument(); // the question did fail
+      await wait(2 * MINUTE);
+      expect(status(panel)).toBe("Online");
+      expect(composer(panel)).toBeInTheDocument();
+    });
+
+    it("an answer from before the switch-off, arriving late, does not bring it back Online", async () => {
+      const { user, panel } = await openWith({ boot: { ...BOOT, context: { ...CONTEXT, event: { ...EVENT, status: "live" } } } });
+      const normal = api.get.getMockImplementation();
+      let release;
+      api.get.mockImplementation((url, options) => (url.endsWith("/bootstrap")
+        ? new Promise((resolve) => { release = () => resolve({ data: BOOT }); }) : normal(url, options)));
+      await wait(15_500); // the live refresh is now waiting for its answer
+      expect(release).toBeTypeOf("function");
+      api.post.mockRejectedValueOnce(OFF);
+      await user.type(composer(panel), "status?{Enter}");
+      await waitFor(() => expect(status(panel)).toBe("Offline"));
+      await act(async () => release());
+      expect(status(panel)).toBe("Offline");
+    });
+
+    it("says Connecting until the first answer", async () => {
+      const user = setup({ slow: true });
+      expect(status(await openPanel(user))).toMatch(/^Connecting/);
+    });
+
+    it("recovers by itself when the very first read failed", async () => {
+      const user = setup({ bootError: new Error("Network Error") });
+      const panel = await openPanel(user);
+      await waitFor(() => expect(status(panel)).toBe("Offline"));
+      setupServer(BOOT);
+      await wait(MINUTE);
+      expect(status(panel)).toBe("Online");
+    });
+
+    it("never checks for a role Guide does not serve", async () => {
+      setup({ bootError: { response: { status: 403, data: { code: "OPGUIDE_FORBIDDEN", message: "No." } } } });
+      await wait(100);
+      const before = calls("/bootstrap");
+      await wait(3 * MINUTE);
+      expect(calls("/bootstrap")).toBe(before);
+      expect(calls("/attention")).toBe(0);
+    });
   });
 });
 
@@ -499,7 +705,7 @@ describe("Live Mode (§6.9, §17)", () => {
 
 // QA 2026-12-23, bug #10: the "+" button looked dead. It cleared the thread, but a reply still on
 // its way for the old conversation landed in the new one (and the composer stayed locked).
-describe("new conversation", () => {
+describe("new conversation: replies still in flight (QA bug #10)", () => {
   const composer = () => screen.getByRole("textbox", { name: /ask/i });
   const ask = async (user, text) => { await user.type(composer(), `${text}{Enter}`); };
 

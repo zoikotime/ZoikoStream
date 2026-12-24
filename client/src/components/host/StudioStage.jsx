@@ -15,7 +15,7 @@
 // radial glow is gone. Overlay rows sit on gradient scrims so chips stay legible over any
 // frame without needing opaque boxes, and the stage is height-capped so the control deck
 // and KPI row are always reachable on a laptop without scrolling.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   FiMonitor, FiVideo, FiVideoOff, FiEye, FiMic, FiMicOff, FiAlertTriangle, FiCameraOff,
   FiUploadCloud, FiPlay, FiMaximize, FiMinimize, FiX,
@@ -44,13 +44,32 @@ function RecordingTimer({ recording }) {
 
 // Shared go-live countdown: every console counts down to ONE server deadline, so the host
 // and every other operator sees the same number.
-function Countdown({ until, onDone }) {
-  const target = new Date(until).getTime();
-  const [left, setLeft] = useState(() => Math.max(0, Math.ceil((target - Date.now()) / 1000)));
-  useInterval(() => setLeft(Math.max(0, Math.ceil((target - Date.now()) / 1000))), 250, left > 0);
+//
+// onDone fires ONCE per countdown, and only for one this console watched reach zero:
+//   * it used to be an effect dependency, and the console passes a new function on every
+//     render, so an expired countdown re-sent Go Live on each render — a wall of "Cannot go
+//     live" / "Slow down" toasts, a button stuck on "Starting…", and the rate budget that End
+//     Event needed spent;
+//   * a deadline already in the past when the console opens (a refresh, a reconnect) is
+//     history, not an instruction to go on air now.
+//
+// `until` is on this computer's clock (hooks/useLiveEvent countdownEnd). It is read once, into
+// the page's steady clock, so the computer correcting its time mid-countdown changes nothing.
+export function Countdown({ until, onDone }) {
+  const [endsAt] = useState(() => performance.now() + new Date(until).getTime() - Date.now());
+  const secondsLeft = () => Math.max(0, Math.ceil((endsAt - performance.now()) / 1000));
+  const [left, setLeft] = useState(secondsLeft);
+  useInterval(() => setLeft(secondsLeft()), 250, left > 0);
+  const done = useRef(onDone);
   useEffect(() => {
-    if (left <= 0) onDone?.();
-  }, [left, onDone]);
+    done.current = onDone;
+  });
+  const armed = useRef(left > 0);
+  useEffect(() => {
+    if (left > 0 || !armed.current) return;
+    armed.current = false;
+    done.current?.();
+  }, [left]);
   if (left <= 0) return null;
   return (
     <div className="absolute inset-0 z-20 grid place-items-center bg-slate-950/80 backdrop-blur-sm">
@@ -242,7 +261,7 @@ export default function StudioStage({
             underneath it stay clickable. */}
         <ReactionOverlay channel={reactionChannel} className="z-[3]" />
 
-        {countdownUntil && <Countdown until={countdownUntil} onDone={onCountdownDone} />}
+        {countdownUntil && <Countdown key={countdownUntil} until={countdownUntil} onDone={onCountdownDone} />}
 
         {/* ── top overlay ─────────────────────────────────────────────────────── */}
         <div data-testid="stage-overlay-top" className="pointer-events-none absolute inset-x-0 top-0 z-[2] max-lg:relative max-lg:shrink-0">

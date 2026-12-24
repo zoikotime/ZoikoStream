@@ -201,14 +201,12 @@ describe("the footer", () => {
     }
   });
 
-  it("leaves Terms, which has no page, as plain text that does not look or act clickable", async () => {
+  it("links Terms to the official Terms of Service, looking like the links beside it", async () => {
     show();
     await loaded();
-    const terms = within(footer()).getByText("Terms");
-    expect(terms.tagName).toBe("SPAN");
-    expect(within(footer()).queryByRole("link", { name: "Terms" })).toBeNull();
-    expect(terms.className).not.toMatch(/cursor-pointer|underline|hover:/);
-    expect(terms).not.toHaveAttribute("tabindex");
+    const terms = footerLink("Terms");
+    expect(terms).toHaveAttribute("href", "https://zoikostream.com/terms-of-service");
+    expect(terms.className).toBe(footerLink("Privacy").className);
   });
 
   it.each(["light", "dark"])("stays readable in the %s theme: at rest and on hover", async (mode) => {
@@ -223,17 +221,17 @@ describe("the footer", () => {
     expect(ratio(textColour(within(footer()).getByText("Terms"), mode), page)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("is reachable from the keyboard in order, skipping the plain text", async () => {
+  it("is reachable from the keyboard in order", async () => {
     const u = userEvent.setup();
     show();
     await loaded();
     footerLink("Privacy").focus();
     const order = [document.activeElement.textContent];
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       await u.tab();
       order.push(document.activeElement.textContent);
     }
-    expect(order).toEqual(["Privacy", "Trust Center", "Incident History", "Contact"]);
+    expect(order).toEqual(["Privacy", "Terms", "Trust Center", "Incident History", "Contact"]);
   });
 
   it.each(Object.entries(LINKS))("%s opens %s in the app", async (name, href) => {

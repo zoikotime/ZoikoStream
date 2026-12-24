@@ -687,7 +687,9 @@ export default function EventCommercial({ event }) {
       )}
 
       {/* Readiness detail */}
-      {(order || readiness.required_checks.length > 0) && (
+      {/* Also whenever something blocks: the "N blocking" tile above must always have its
+          reasons below it, and a self-service event has neither an order nor required checks. */}
+      {(order || readiness.required_checks.length > 0 || readiness.blocking_reasons.length > 0) && (
         <SectionCard
           title="Readiness"
           subtitle={readiness.ready ? "All required gates pass" : "Blocking reasons below"}

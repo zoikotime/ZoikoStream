@@ -18,7 +18,6 @@ from app.models.audience import JoinDenial
 from app.models.event import Event, EventAccessLink, EventRegistration
 from app.models.event_planning import EventIntake, EventPlanningRequirement, EventRehearsal
 from app.models.live import BroadcastSession
-from app.models.platform_ops import GovernanceRecord
 from app.services import ops as ops_svc
 from app.services import org as org_svc
 
@@ -291,14 +290,7 @@ def event_summary(db: Session, actor: Actor, ctx: ToolContext) -> ToolResult:
 def compute_readiness(db: Session, ev) -> dict:
     """The readiness service's own verdict for one event (same gates as the Super Admin
     readiness page and the org overview)."""
-    hosts = ops_svc._event_hosts(db, [ev.id])
-    single_path = set(db.scalars(select(GovernanceRecord.event_id).where(
-        GovernanceRecord.kind == "single_path_override",
-        GovernanceRecord.resolved_at.is_(None), GovernanceRecord.event_id == ev.id)).all())
-    gates = ops_svc._gate_results(ev, hosts, single_path)
-    commercial = ops_svc._commercial_gate(db, ev)
-    if commercial is not None:
-        gates = gates + [commercial]
+    gates = ops_svc._event_gates(db, ev, ops_svc.GateRows(db, [ev]))
     return {"verdict": ops_svc._verdict(gates), "gates": gates}
 
 

@@ -54,6 +54,7 @@ from ..models import (
     User,
 )
 from ..crud import commercial as commercial_crud
+from ..crud.event import UPCOMING_STATUSES
 from . import admin as admin_svc
 from . import ops_window
 
@@ -619,6 +620,34 @@ _GATES = (
 )
 
 
+def _has_commercial_gate(ev: Event) -> bool:
+    """Whether an event carries commercial/risk-tier obligations: a commercial classification, a
+    service profile, a non-default risk tier, or an audience estimate."""
+    return (ev.service_profile_id is not None or (ev.risk_tier or "r0") != "r0"
+            or bool(ev.expected_audience) or ev.billing_classification == "commercial")
+
+
+class GateRows:
+    """Everything the readiness gates read, loaded once for a list of events: three queries,
+    and up to ten more when any of the events carries the commercial gate. The number does not
+    grow with the list."""
+
+    def __init__(self, db: Session, events: list[Event]):
+        ids = [e.id for e in events]
+        self.hosts = _event_hosts(db, ids)
+        self.single_path = set(db.scalars(
+            select(GovernanceRecord.event_id).where(
+                GovernanceRecord.kind == "single_path_override",
+                GovernanceRecord.resolved_at.is_(None),
+                GovernanceRecord.event_id.in_(ids),
+            )
+        ).all())
+        self.speakers = commercial_crud.event_speakers(db, ids)
+        commercial = [e for e in events if _has_commercial_gate(e)]
+        self.commercial = (commercial_crud.ReadinessRows(db, commercial, self.speakers)
+                           if commercial else None)
+
+
 def _gate_results(ev: Event, hosts: dict, single_path: set) -> list[dict]:
     checks = {
         "title": bool(ev.title),
@@ -633,21 +662,38 @@ def _gate_results(ev: Event, hosts: dict, single_path: set) -> list[dict]:
             for key, label, required_for in _GATES]
 
 
-def _commercial_gate(db: Session, ev: Event) -> dict | None:
+def _commercial_gate(db: Session, ev: Event,
+                     rows: "commercial_crud.ReadinessRows | None") -> dict | None:
     """Folds the commercial/risk-tier readiness system (crud/commercial.py:evaluate_readiness
     — the same non-waivable check the "armed" transition itself calls) into this gate list,
     so an admin sees both readiness systems in one place instead of needing to know a second
     endpoint exists. Only appears for events that actually carry commercial/risk-tier
-    obligations (a service profile, a non-default risk tier, or an audience estimate over the
-    default envelope) — an ordinary self-service event's gate list, verdict and query cost are
-    all unchanged from before this existed."""
-    if ev.service_profile_id is None and (ev.risk_tier or "r0") == "r0" and not ev.expected_audience:
+    obligations (_has_commercial_gate). An ordinary self-service event has none; the one thing
+    that can still block it is its speakers (_speaker_gates)."""
+    if not _has_commercial_gate(ev):
         return None
-    order = commercial_crud.get_current_order(db, ev.id)
-    evaluation = commercial_crud.evaluate_readiness(db, ev, order)
+    evaluation = commercial_crud.evaluate_readiness(db, ev, rows.orders.get(ev.id), rows)
     label = ("Commercial/risk-tier readiness" if evaluation["ready"]
              else "Commercial/risk-tier readiness: " + "; ".join(evaluation["blocking_reasons"]))
     return {"key": "commercial_readiness", "label": label, "passed": evaluation["ready"], "required": True}
+
+
+def _speaker_gates(speakers: list) -> list[dict]:
+    """Assigned speakers, judged by the rule go-live itself applies
+    (commercial_crud.contributor_readiness_reasons), one gate per unmet reason.
+
+    Go Live is refused while a speaker has not been invited, consented, checked their setup or
+    rehearsed. Without this gate the Preparation page said "00 critical blockers" for an event
+    whose Commercial & billing panel said "1 blocking", and the host only learned why when Go
+    Live was refused on air time. No speakers, no gate: nothing to wait for."""
+    if not speakers:
+        return []
+    reasons = commercial_crud.contributor_readiness_reasons(speakers)
+    if not reasons:
+        return [{"key": "speaker_readiness", "label": "Speakers ready", "passed": True,
+                 "required": True}]
+    return [{"key": f"speaker_readiness:{i}", "label": f"Speaker readiness: {reason}",
+             "passed": False, "required": True} for i, reason in enumerate(reasons)]
 
 
 def _verdict(gates: list[dict]) -> str:
@@ -659,11 +705,14 @@ def _verdict(gates: list[dict]) -> str:
 
 
 def _upcoming_stmt(include_test: bool, high_impact_only: bool, horizon: timedelta | None,
-                   org_filter: "OrgFilter | None", test_ids, org_id=None, statuses=None):
+                   org_filter: "OrgFilter | None", test_ids):
     now = _now()
     stmt = select(Event).where(
         Event.deleted_at.is_(None),
-        Event.status.in_(statuses or ("scheduled", "published")),
+        # The Events page's own definition. Listing only scheduled/published here dropped an
+        # event the moment it was marked Ready to Arm or Armed, so the Guide answered "0
+        # upcoming event(s)" while the Events page counted it.
+        Event.status.in_(UPCOMING_STATUSES),
         Event.start_time.isnot(None),
         Event.start_time >= now,
     )
@@ -672,8 +721,6 @@ def _upcoming_stmt(include_test: bool, high_impact_only: bool, horizon: timedelt
     # a high-impact one pushed it out of the list entirely.
     if horizon is not None:
         stmt = stmt.where(Event.start_time < now + horizon)
-    if org_id is not None:
-        stmt = stmt.where(Event.org_id == org_id)
     if high_impact_only:
         stmt = stmt.where(Event.impact.in_(("high", "unrepeatable")))
     if not include_test and test_ids:
@@ -685,10 +732,12 @@ def _upcoming_stmt(include_test: bool, high_impact_only: bool, horizon: timedelt
     return stmt
 
 
-def _event_gates(db: Session, ev: Event, hosts: dict, single_path: set) -> list[dict]:
-    gates = _gate_results(ev, hosts, single_path)
-    commercial_gate = _commercial_gate(db, ev)
-    return gates + [commercial_gate] if commercial_gate is not None else gates
+def _event_gates(db: Session, ev: Event, rows: GateRows) -> list[dict]:
+    gates = _gate_results(ev, rows.hosts, rows.single_path)
+    commercial_gate = _commercial_gate(db, ev, rows.commercial)
+    # The commercial evaluation already includes the speakers, so they are never listed twice.
+    return gates + ([commercial_gate] if commercial_gate is not None
+                    else _speaker_gates(rows.speakers.get(ev.id) or []))
 
 
 def readiness_for(db: Session, ev: Event) -> dict:
@@ -696,15 +745,7 @@ def readiness_for(db: Session, ev: Event) -> dict:
     list — so the Event Workspace's Preparation section and every list that shows a verdict
     can never disagree. Evaluated for the event in front of the caller whatever its status or
     start time; the caller decides what a verdict means for an event already on air."""
-    hosts = _event_hosts(db, [ev.id])
-    single_path = set(db.scalars(
-        select(GovernanceRecord.event_id).where(
-            GovernanceRecord.kind == "single_path_override",
-            GovernanceRecord.resolved_at.is_(None),
-            GovernanceRecord.event_id == ev.id,
-        )
-    ).all())
-    gates = _event_gates(db, ev, hosts, single_path)
+    gates = _event_gates(db, ev, GateRows(db, [ev]))
     return {
         "id": str(ev.id),
         "impact": ev.impact or "standard",
@@ -715,25 +756,16 @@ def readiness_for(db: Session, ev: Event) -> dict:
 
 
 def readiness_many(db: Session, events) -> dict:
-    """{event_id: {verdict, blockers, failing}} for a page of events, from the same gates —
-    three queries for the page plus the commercial gate where an event carries one. What the
-    Events list's Readiness column reads, so it can never disagree with the event's own
-    Preparation section."""
+    """{event_id: {verdict, blockers, failing}} for a page of events, from the same gates, in a
+    fixed number of queries (GateRows). What the Events list's Readiness column reads, so it can
+    never disagree with the event's own Preparation section."""
     events = list(events)
     if not events:
         return {}
-    ids = [e.id for e in events]
-    hosts = _event_hosts(db, ids)
-    single_path = set(db.scalars(
-        select(GovernanceRecord.event_id).where(
-            GovernanceRecord.kind == "single_path_override",
-            GovernanceRecord.resolved_at.is_(None),
-            GovernanceRecord.event_id.in_(ids),
-        )
-    ).all())
+    rows = GateRows(db, events)
     out = {}
     for ev in events:
-        gates = _event_gates(db, ev, hosts, single_path)
+        gates = _event_gates(db, ev, rows)
         out[ev.id] = {
             "verdict": _verdict(gates),
             "blockers": sum(1 for g in gates if g["required"] and not g["passed"]),
@@ -744,35 +776,23 @@ def readiness_many(db: Session, events) -> dict:
 
 def event_readiness(db: Session, include_test: bool, limit: int = 8,
                     high_impact_only: bool = True, *, horizon: timedelta | None = None,
-                    org_filter: "OrgFilter | None" = None, org_id=None,
-                    statuses: tuple[str, ...] | None = None) -> list[dict]:
+                    org_filter: "OrgFilter | None" = None, org_id=None) -> list[dict]:
     """Upcoming events with a readiness verdict computed from their real configuration.
-
-    ``org_id`` narrows to one organization IN SQL, before the limit (filtering a platform-wide
-    page afterwards loses an organization's events once other tenants fill it); ``statuses``
-    overrides the default scheduled/published pair."""
+    `org_id` narrows to one organization, in SQL and before the limit like every other filter."""
     test_ids = [] if include_test else _test_org_ids(db)
-    stmt = _upcoming_stmt(include_test, high_impact_only, horizon, org_filter, test_ids,
-                          org_id=org_id, statuses=statuses)
+    stmt = _upcoming_stmt(include_test, high_impact_only, horizon, org_filter, test_ids)
+    if org_id is not None:
+        stmt = stmt.where(Event.org_id == org_id)
     events = list(db.scalars(stmt.order_by(Event.start_time).limit(limit)).all())
     if not events:
         return []
 
-    ids = [e.id for e in events]
-    hosts = _event_hosts(db, ids)
     # The per-event moderator lookup that used to sit here went with the "moderator" gate
     # above — one fewer query per readiness page, since nothing reads it any more.
-    single_path = set(db.scalars(
-        select(GovernanceRecord.event_id).where(
-            GovernanceRecord.kind == "single_path_override",
-            GovernanceRecord.resolved_at.is_(None),
-            GovernanceRecord.event_id.isnot(None),
-        )
-    ).all())
-
+    rows = GateRows(db, events)
     out = []
     for ev in events:
-        gates = _event_gates(db, ev, hosts, single_path)
+        gates = _event_gates(db, ev, rows)
         out.append({
             "id": str(ev.id),
             "title": ev.title or "Untitled event",

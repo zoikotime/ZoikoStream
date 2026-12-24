@@ -141,6 +141,44 @@ def test_upcoming_events_are_org_scoped():
         db.close()
 
 
+def test_upcoming_events_include_every_upcoming_status():
+    """Dec 23 report #4: the Guide said "0 upcoming event(s)" for an organization whose event was
+    Ready to Arm. The list has to use the Events page's own definition of upcoming."""
+    from app.crud.event import UPCOMING_STATUSES
+
+    db = SessionLocal()
+    try:
+        org = _org(db)
+        owner = _user(db, org)
+        made = {}
+        for status in (*UPCOMING_STATUSES, "draft", "cancelled", "ended"):
+            made[status] = _event(db, org, owner)
+            made[status].status = status
+        db.flush()
+        listed = {e["id"] for e in org_svc.upcoming_events(db, org.id, limit=50)}
+        assert {"ready_to_arm", "armed"} <= set(UPCOMING_STATUSES)
+        assert listed == {str(made[s].id) for s in UPCOMING_STATUSES}
+    finally:
+        db.rollback()
+        db.close()
+
+
+def test_upcoming_events_are_narrowed_before_the_limit():
+    """Another tenant's earlier events must not use up this organization's places in the list."""
+    db = SessionLocal()
+    try:
+        ours, other = _org(db), _org(db)
+        u_ours, u_other = _user(db, ours), _user(db, other)
+        for _ in range(3):
+            _event(db, other, u_other).start_time = NOW + timedelta(hours=1)
+        mine = _event(db, ours, u_ours)
+        db.flush()
+        assert [e["id"] for e in org_svc.upcoming_events(db, ours.id, limit=1)] == [str(mine.id)]
+    finally:
+        db.rollback()
+        db.close()
+
+
 # ── entitlements ──────────────────────────────────────────────────────────────
 
 def test_entitlement_percentages_use_real_plan_limits():
