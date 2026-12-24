@@ -37,6 +37,7 @@ export default function OperatorGuide({ route, routeEventId }) {
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState("chat");
   const [draft, setDraft] = useState("");
+  const [guideEnabled, setGuideEnabled] = useState(null); // from Guide settings once opened
   const g = useOperatorGuide({ route, routeEventId, open });
   const launcherRef = useRef(null);
   const inputRef = useRef(null);
@@ -165,12 +166,13 @@ export default function OperatorGuide({ route, routeEventId }) {
           <Header
             titleId={titleId}
             context={g.context}
+            online={guideEnabled !== false && !unavailable}
             view={view}
             setView={setView}
             expanded={expanded}
             setExpanded={setExpanded}
             onClose={close}
-            onNew={() => { g.newConversation(); setView("chat"); }}
+            onNew={() => { g.newConversation(); setDraft(""); setView("chat"); inputRef.current?.focus(); }}
             onSelectEvent={g.selectEvent}
             canSettings={isAdmin || !!unavailable}
           />
@@ -183,7 +185,7 @@ export default function OperatorGuide({ route, routeEventId }) {
           )}
 
           <div className="og-body">
-            {view === "settings" && <SettingsView onChanged={() => g.newConversation()} />}
+            {view === "settings" && <SettingsView onChanged={() => g.newConversation()} onEnabled={setGuideEnabled} />}
             {view === "history" && (
               <HistoryView
                 activeId={g.conversationId}

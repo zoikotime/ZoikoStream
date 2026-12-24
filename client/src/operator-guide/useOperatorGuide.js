@@ -36,6 +36,9 @@ export default function useOperatorGuide({ route, routeEventId, open = false }) 
   const [error, setError] = useState(null);
   const [attention, setAttention] = useState({ count: 0, items: [] });
   const lastSent = useRef(null);
+  // Bumped by every "new conversation" / opened conversation: a reply that was still in flight
+  // for the one we left is dropped instead of landing in the one we are now looking at.
+  const epoch = useRef(0);
 
   const eventId = pinnedEventId || routeEventId || null;
 
@@ -94,11 +97,13 @@ export default function useOperatorGuide({ route, routeEventId, open = false }) 
       setMessages((m) => [...m, { id: `local-${Date.now()}`, role: "user", text: userText }]);
     }
     const sentEvent = eventOverride || eventId || null;
+    const sentEpoch = epoch.current;
     try {
       const res = await opGuide.send({
         route, event_id: sentEvent || undefined,
         conversation_id: conversationId || undefined, ...body,
       });
+      if (sentEpoch !== epoch.current) return null; // the user moved to another conversation
       setConversationId(res.conversation_id);
       if (res.context) {
         setContext(res.context);
@@ -110,10 +115,10 @@ export default function useOperatorGuide({ route, routeEventId, open = false }) 
       setMessages((m) => [...withNotice(m, res.context_notice), res.message]);
       return res;
     } catch (e) {
-      setError(guideErrorMessage(e));
+      if (sentEpoch === epoch.current) setError(guideErrorMessage(e));
       return null;
     } finally {
-      setPending(false);
+      if (sentEpoch === epoch.current) setPending(false);
     }
   }, [route, eventId, conversationId, setPinnedEventId]);
 
@@ -174,12 +179,17 @@ export default function useOperatorGuide({ route, routeEventId, open = false }) 
   }, [updateProposal]);
 
   const newConversation = useCallback(() => {
+    epoch.current += 1;
+    setPending(false);
+    lastSent.current = null;
     setConversationId(null);
     setMessages([]);
     setError(null);
   }, []);
 
   const loadConversation = useCallback(async (id) => {
+    epoch.current += 1;
+    setPending(false);
     try {
       const data = await opGuide.conversation(id);
       setConversationId(data.id);
