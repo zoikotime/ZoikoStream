@@ -381,6 +381,11 @@ class IncidentUpdate(BaseModel):
     commander: str | None = None
 
 
+class IncidentReopen(BaseModel):
+    # Staff-only: kept in the audit entry, never shown to the affected organization.
+    reason: str | None = Field(None, max_length=300)
+
+
 # ── Governance records (Governance console) ──────────────────────────────────
 # One generic obligation-tracking table already read by services/ops.py for two kinds
 # ("single_path_override", "break_glass") — this is the write side + the other kinds

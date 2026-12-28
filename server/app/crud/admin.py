@@ -714,10 +714,12 @@ def update_subscription(db, sub: Subscription, data) -> SubscriptionOut:
 # ── Audit logs ───────────────────────────────────────────────────────────────
 
 def create_audit_log(db, *, actor, action, target_type=None, target_id=None,
-                     org_id=None, meta=None, ip=None, event_id=None, outcome=None) -> None:
+                     org_id=None, meta=None, ip=None, event_id=None, outcome=None,
+                     created_at=None) -> None:
     # event_id / outcome are optional: models/audit_log derives both on insert when a caller
     # does not state them (event from meta["event_id"] or an event target; outcome from the
     # action name). The actor's role is captured as it stands NOW, at the moment of acting.
+    # created_at likewise: left out, the column's own default (when the transaction began).
     from ..request_context import get_client_ip
     resolved_ip = ip if ip is not None else get_client_ip()
     db.add(AuditLog(
@@ -727,6 +729,7 @@ def create_audit_log(db, *, actor, action, target_type=None, target_id=None,
         action=action, target_type=target_type,
         target_id=str(target_id) if target_id is not None else None,
         org_id=org_id, meta=meta, ip=resolved_ip, event_id=event_id, outcome=outcome,
+        created_at=created_at,
     ))
     db.commit()
 
@@ -897,8 +900,10 @@ def list_incidents(db, status=None, kind=None, org_id=None, page=1, page_size=50
     return [_incident_out(i) for i in rows], total
 
 
-def get_incident(db, incident_id) -> Incident | None:
-    return db.get(Incident, incident_id)
+def get_incident(db, incident_id, *, for_update: bool = False) -> Incident | None:
+    """`for_update` locks the row: a caller about to decide on the status must not have it
+    resolved or reopened by someone else between the check and the write."""
+    return db.get(Incident, incident_id, with_for_update=for_update)
 
 
 def create_incident(db, data, commander_default: str | None) -> Incident:
@@ -915,7 +920,11 @@ def create_incident(db, data, commander_default: str | None) -> Incident:
     return _incident_out(incident)
 
 
-def update_incident(db, incident: Incident, data) -> Incident:
+def update_incident(db, incident: Incident, data) -> IncidentOut | None:
+    """Change an active incident. None, with nothing written, once it is resolved: a resolved
+    incident is read-only, and reopen_incident is the only way back."""
+    if incident.status == "resolved":
+        return None
     if data.status is not None:
         incident.status = data.status
         if data.status == "resolved" and incident.resolved_at is None:
@@ -927,6 +936,43 @@ def update_incident(db, incident: Incident, data) -> Incident:
     if data.commander is not None:
         incident.commander = data.commander
     db.commit()
+    db.refresh(incident)
+    return _incident_out(incident)
+
+
+def read_incident(db, incident_id) -> IncidentOut | None:
+    incident = get_incident(db, incident_id)
+    return _incident_out(incident) if incident else None
+
+
+def reopen_incident(db, incident: Incident, *, actor, reason: str | None, ip: str | None) -> IncidentOut | None:
+    """Return a resolved incident to `open`. None, with nothing written, if it is not resolved.
+
+    `resolved_at` has to clear: availability is computed from the started/resolved window, and
+    this one is running again. The audit entry keeps the time it held, and is the only place the
+    earlier resolution time stays on record — so the two are ONE transaction: nothing is committed
+    here before create_audit_log, whose commit writes both or, if it fails, neither.
+
+    The caller holds the row lock (get_incident for_update), so of several simultaneous requests
+    one reopens and audits; the rest find an incident that is no longer resolved."""
+    if incident.status != "resolved":
+        return None
+    resolved_at = incident.resolved_at
+    incident.status, incident.resolved_at = "open", None
+    try:
+        create_audit_log(
+            db, actor=actor, action="incident.reopen", target_type="incident",
+            target_id=incident.id, org_id=incident.org_id, ip=ip,
+            meta={"from_status": "resolved", "to_status": incident.status,
+                  "resolved_at": resolved_at.isoformat() if resolved_at else None,
+                  "reason": reason},
+            # The real time, not the transaction's start: this request may have begun before the
+            # resolution it reverses and waited for it, and must not be logged as preceding it.
+            created_at=func.clock_timestamp(),
+        )
+    except Exception:
+        db.rollback()       # frees the row lock now and leaves the session usable
+        raise
     db.refresh(incident)
     return _incident_out(incident)
 

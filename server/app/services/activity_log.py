@@ -218,6 +218,8 @@ LABELS: dict[str, tuple[str, str]] = {
                                         "Change notification preferences"),
     "support_case.open": ("Support case opened", "Open support case"),
     "support_case.reopen": ("Support case reopened", "Reopen support case"),
+    "incident.reopen": ("Incident reopened", "Reopen incident"),
+    "incident.update_rejected": ("Change incident", "Change incident"),
 }
 
 _STATUS_WORDS = {
