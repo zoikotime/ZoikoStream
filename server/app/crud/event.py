@@ -955,6 +955,8 @@ def recording_list_state(rec: LiveRecording) -> str:
                      well be fine; nothing persisted proves it. Resolved on playback, which
                      does the real existence check (recording_library_state).
         processing / in_progress / failed   as the row says.
+        other        a status this function does not know (or none at all). Counted, so totals
+                     add up, but never guessed at: only a STOPPED row can be ready/unverified.
 
     `unverified` exists because the alternatives were both false: calling it "ready" claims a
     file nobody confirmed, and calling it "storage_unavailable" claims a missing file nobody
@@ -966,6 +968,8 @@ def recording_list_state(rec: LiveRecording) -> str:
         return "failed"
     if rec.status == "processing":
         return "processing"
+    if rec.status != "stopped":
+        return "other"
     if rec.size_bytes is not None:
         return "ready"
     return "unverified"

@@ -583,7 +583,9 @@ def _recording_search(q: str):
     )
 
 
-RECORDING_STATES = ("ready", "unverified", "processing", "in_progress", "failed")
+# Every verdict recording_list_state can return. Each recording has exactly one, so these always
+# add up to the total — and the Media page has to show all of them for its cards to do the same.
+RECORDING_STATES = ("ready", "unverified", "processing", "in_progress", "failed", "other")
 
 
 def recordings_summary(db: Session, org_id=None, q: str | None = None) -> dict:
@@ -611,7 +613,7 @@ def recordings_summary(db: Session, org_id=None, q: str | None = None) -> dict:
     for st, enforced, sized, n in db.execute(stmt).all():
         verdict = event_crud.recording_list_state(
             SimpleNamespace(status=st, enforced=enforced, size_bytes=0 if sized else None))
-        by_state[verdict] = by_state.get(verdict, 0) + n
+        by_state[verdict] += n
         by_status[st] = by_status.get(st, 0) + n
         total += n
     return {"total": total, "by_state": by_state, "by_status": by_status}

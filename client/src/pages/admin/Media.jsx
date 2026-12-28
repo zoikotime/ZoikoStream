@@ -24,7 +24,7 @@ const NONE = [];
 // storage, and — if it did — playing it back with the same signed-URL path the audience
 // watch page uses (services/livekit.py signed_url, existence-checked first).
 
-const STATUSES = ["recording", "paused", "stopped", "failed"];
+const STATUSES = ["recording", "paused", "processing", "stopped", "failed"];
 const STATUS_TONE = { recording: "danger", paused: "warning", stopped: "neutral", processing: "info", failed: "danger" };
 
 // The server's verdict (crud.event.recording_list_state), from PERSISTED evidence only — never
@@ -32,7 +32,7 @@ const STATUS_TONE = { recording: "danger", paused: "warning", stopped: "neutral"
 // capture stopped cleanly but nothing recorded proves the file landed. A file_url string is
 // the key egress was ASKED to write, so it is never treated as evidence of a file.
 const VERDICT_TONE = { ready: "success", unverified: "warning", processing: "info", in_progress: "info", failed: "danger" };
-const VERDICT_LABEL = { ready: "Ready", unverified: "Unverified", processing: "Processing", in_progress: "In progress", failed: "Failed" };
+const VERDICT_LABEL = { ready: "Ready", unverified: "Unverified", processing: "Processing", in_progress: "In progress", failed: "Failed", other: "Other" };
 // What "—" in the File column means for a row that has not stopped. The verdict for these
 // rows is derived straight from the capture status next to it, so repeating it would be the
 // redundancy this replaces.
@@ -411,10 +411,9 @@ export default function Media() {
   }, [q, reloadSummary]);
 
   // "—" while the summary is unknown: never a count of the fetched page standing in for it.
-  const counts = summary
-    ? { total: summary.total, failed: summary.by_state.failed, ready: summary.by_state.ready,
-        unverified: summary.by_state.unverified }
-    : { total: "—", failed: "—", ready: "—", unverified: "—" };
+  // Every recording is in exactly one `by_state` category (services/admin.py RECORDING_STATES),
+  // so the cards below show all of them: leaving one out is how 131 recordings read as 117.
+  const count = (state) => (summary ? summary.by_state[state] ?? 0 : "—");
   const refreshAll = () => { reload(); reloadSummary(); };
 
   const columns = [
@@ -454,11 +453,16 @@ export default function Media() {
       onRetry={reload}
       actions={<Button variant="secondary" leftIcon={FiRefreshCw} onClick={refreshAll}>Refresh</Button>}
     >
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <KpiCard label="Recordings" value={counts.total} />
-        <KpiCard label="Failed" value={counts.failed} tone={counts.failed > 0 ? "text-rose-600 dark:text-rose-400" : undefined} pressed={status === "failed"} onClick={() => setStatus(status === "failed" ? "all" : "failed")} />
-        <KpiCard label="Ready (file confirmed)" value={counts.ready} />
-        <KpiCard label="Unverified" value={counts.unverified} />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 2xl:grid-cols-6">
+        <KpiCard label="Recordings" value={summary ? summary.total : "—"} />
+        <KpiCard label="Failed" value={count("failed")} tone={count("failed") > 0 ? "text-rose-600 dark:text-rose-400" : undefined} pressed={status === "failed"} onClick={() => setStatus(status === "failed" ? "all" : "failed")} />
+        <KpiCard label="Ready (file confirmed)" value={count("ready")} />
+        <KpiCard label="Unverified" value={count("unverified")} />
+        <KpiCard label="Processing" value={count("processing")} />
+        <KpiCard label="In progress" value={count("in_progress")} />
+        {/* A status this console has no name for. None is written today, so it only takes up
+            space when there is something to account for. */}
+        {count("other") > 0 && <KpiCard label="Other" value={count("other")} />}
       </div>
       {summary && summary.total > rows.length && (
         <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="media-list-cap">

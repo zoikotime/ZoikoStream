@@ -566,6 +566,92 @@ def test_recording_totals_are_dataset_wide_and_search_is_server_side(w):
     assert {r["state"] for r in rows} == {"ready", "unverified", "failed"}
 
 
+# Every status the platform writes, plus "idle" (declared in RECORDING_STATUSES, never written)
+# and one nothing here knows. (status, enforced, size) -> the ONE category it is counted under.
+_EVERY_RECORDING = [
+    ("recording", True, None, "in_progress"),
+    ("paused", True, None, "in_progress"),
+    ("processing", True, None, "processing"),
+    ("processing", True, 2048, "processing"),
+    ("stopped", True, 2048, "ready"),
+    ("stopped", True, 0, "ready"),
+    ("stopped", True, None, "unverified"),
+    ("stopped", False, None, "failed"),
+    ("processing", False, None, "failed"),
+    ("failed", True, None, "failed"),
+    ("failed", False, None, "failed"),
+    ("idle", True, None, "other"),
+    ("archived", True, 2048, "other"),
+]
+
+
+def _add_recordings(w, org, ev, rows):
+    w.db.add_all([LiveRecording(event_id=ev.id, org_id=org.id, status=st, enforced=enforced,
+                                size_bytes=size) for st, enforced, size, _ in rows])
+    w.db.commit()
+
+
+def test_every_recording_is_counted_in_exactly_one_category(w):
+    org = w.org(f"{TAG} CountOrg")
+    ev = w.event(org, w.user(org, "org_admin"), title=f"{TAG} every-status")
+    _add_recordings(w, org, ev, _EVERY_RECORDING)
+
+    s = client_for(w.admin).get("/api/admin/recordings/summary", params={"org_id": str(org.id)}).json()
+
+    expected = {k: 0 for k in admin_svc.RECORDING_STATES}
+    for *_, category in _EVERY_RECORDING:
+        expected[category] += 1
+    assert s["by_state"] == expected
+    assert s["total"] == len(_EVERY_RECORDING) == sum(s["by_state"].values()) == sum(s["by_status"].values())
+
+
+def test_the_summary_and_the_list_put_each_recording_in_the_same_category(w):
+    org = w.org(f"{TAG} AgreeOrg")
+    ev = w.event(org, w.user(org, "org_admin"), title=f"{TAG} agree")
+    _add_recordings(w, org, ev, _EVERY_RECORDING)
+    c = client_for(w.admin)
+    summary = c.get("/api/admin/recordings/summary", params={"org_id": str(org.id)}).json()["by_state"]
+    rows = c.get("/api/admin/recordings", params={"org_id": str(org.id)}).json()
+    listed = {k: sum(r["state"] == k for r in rows) for k in summary}
+    assert listed == summary
+
+
+def test_a_recording_with_no_known_status_is_never_called_ready():
+    # The column is NOT NULL, so a null can only come from a database older than the constraint.
+    # It still has to be counted, and "ready" would claim a finished file nobody confirmed.
+    for status in (None, "", "idle", "archived"):
+        for size in (None, 2048):
+            assert event_crud.recording_list_state(
+                LiveRecording(status=status, enforced=True, size_bytes=size)) == "other"
+
+
+def test_null_statuses_still_add_up():
+    class Rows:
+        def execute(self, _stmt):
+            return self
+
+        def all(self):
+            return [(None, True, False, 3), (None, False, False, 1), ("stopped", True, True, 2)]
+
+    s = admin_svc.recordings_summary(Rows())
+    assert s["total"] == 6 == sum(s["by_state"].values())
+    assert (s["by_state"]["other"], s["by_state"]["failed"], s["by_state"]["ready"]) == (3, 1, 2)
+
+
+def test_recording_counts_respect_the_organization_filter_and_the_super_admin_gate(w):
+    mine, theirs = w.org(f"{TAG} Mine"), w.org(f"{TAG} Theirs")
+    owner = w.user(mine, "org_admin")
+    _add_recordings(w, mine, w.event(mine, owner), _EVERY_RECORDING[:4])
+    _add_recordings(w, theirs, w.event(theirs, w.user(theirs, "org_admin")), _EVERY_RECORDING[4:])
+    c = client_for(w.admin)
+    for org, n in ((mine, 4), (theirs, len(_EVERY_RECORDING) - 4)):
+        s = c.get("/api/admin/recordings/summary", params={"org_id": str(org.id)}).json()
+        assert s["total"] == n == sum(s["by_state"].values())
+    # An organization's admin has no route into the cross-organization figures, their own included.
+    assert client_for(owner).get("/api/admin/recordings/summary",
+                                 params={"org_id": str(mine.id)}).status_code == 403
+
+
 # ── Commerce ───────────────────────────────────────────────────────────────────────────
 
 def test_catalog_lifecycle_is_audited_and_only_a_priced_draft_publishes(w):

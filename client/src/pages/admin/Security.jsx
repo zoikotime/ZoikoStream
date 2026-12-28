@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { FiPlus, FiRefreshCw, FiSearch, FiShield } from "react-icons/fi";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FiLock, FiPlus, FiRefreshCw, FiSearch, FiShield } from "react-icons/fi";
 import {
   Badge, Button, DataTable, DetailField, KpiCard, Panel, CONSOLE, cx, type,
 } from "../../components/admin";
 import ConsoleScreen from "../../components/admin/ConsoleScreen";
+import ConfirmDialog from "../../ui/ConfirmDialog";
 import Drawer from "../../ui/Drawer";
 import Modal from "../../ui/Modal";
 import { Input, Label, Select, Textarea } from "../../ui/forms";
@@ -35,6 +36,9 @@ const SEVERITY_LABEL = { sev1: "Sev1 · Critical", sev2: "Sev2 · High", sev3: "
 const SEVERITY_TONE = { sev1: "danger", sev2: "danger", sev3: "warning", sev4: "neutral" };
 const STATUSES = ["open", "investigating", "monitoring", "resolved"];
 const STATUS_TONE = { open: "danger", investigating: "warning", monitoring: "info", resolved: "success" };
+// A resolved case is read-only. The server enforces it (PATCH answers 409); reopening is its own
+// confirmed action, not a status edit.
+const isResolved = (incident) => incident.status === "resolved";
 
 const REFRESH_MS = 30000;
 
@@ -140,21 +144,33 @@ function OpenCaseModal({ open, onClose, orgs, onCreated }) {
   );
 }
 
-function CaseDrawer({ incident, open, onClose, onUpdated }) {
+function CaseDrawer({ incident, open, onClose, onUpdated, onOutdated }) {
   const [busy, setBusy] = useState(false);
+  const [confirmReopen, setConfirmReopen] = useState(false);
+  const [reason, setReason] = useState("");
   if (!incident) return <Drawer open={open} onClose={onClose} title="Case" />;
 
-  const patch = async (fields) => {
+  const locked = isResolved(incident);
+
+  const write = async (request, done) => {
     setBusy(true);
     try {
-      await api.patch(`/admin/incidents/${incident.id}`, fields);
-      notify.success("Case updated");
-      onUpdated();
+      const { data } = await request();
+      notify.success(done);
+      onUpdated(data);
     } catch (e) {
       notify.error(errMsg(e));
+      // Refused because the case is no longer in the state shown here: someone else resolved or
+      // reopened it. Fetch it as it now is, or the same refused controls stay on offer.
+      if (e?.response?.status === 409) onOutdated(incident.id);
     } finally {
       setBusy(false);
     }
+  };
+  const patch = (fields) => write(() => api.patch(`/admin/incidents/${incident.id}`, fields), "Case updated");
+  const reopen = async () => {
+    await write(() => api.post(`/admin/incidents/${incident.id}/reopen`, { reason: reason.trim() || null }), "Case reopened");
+    setConfirmReopen(false);
   };
 
   return (
@@ -177,7 +193,8 @@ function CaseDrawer({ incident, open, onClose, onUpdated }) {
         <div>
           <Label variant="console" htmlFor="ts-edit-status">Status</Label>
           <Select
-            id="ts-edit-status" variant="console" value={incident.status} disabled={busy}
+            id="ts-edit-status" variant="console" value={incident.status} disabled={busy || locked}
+            className={locked ? "opacity-60" : undefined}
             onChange={(e) => patch({ status: e.target.value })}
           >
             {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
@@ -186,13 +203,26 @@ function CaseDrawer({ incident, open, onClose, onUpdated }) {
         <div>
           <Label variant="console" htmlFor="ts-edit-severity">Severity</Label>
           <Select
-            id="ts-edit-severity" variant="console" value={incident.severity} disabled={busy}
+            id="ts-edit-severity" variant="console" value={incident.severity} disabled={busy || locked}
+            className={locked ? "opacity-60" : undefined}
             onChange={(e) => patch({ severity: e.target.value })}
           >
             {SEVERITIES.map((s) => <option key={s} value={s}>{SEVERITY_LABEL[s]}</option>)}
           </Select>
         </div>
       </div>
+
+      {locked && (
+        <div className="mt-4">
+          <p className={cx("flex items-start gap-2 text-[13px]", CONSOLE.muted)}>
+            <FiLock className="mt-0.5 shrink-0" aria-hidden="true" />
+            This case is resolved, so its status and severity are locked. Reopen it to make changes.
+          </p>
+          <Button variant="secondary" size="sm" className="mt-3" disabled={busy} onClick={() => { setReason(""); setConfirmReopen(true); }}>
+            Reopen case
+          </Button>
+        </div>
+      )}
 
       {incident.org_id && (
         <a
@@ -202,6 +232,26 @@ function CaseDrawer({ incident, open, onClose, onUpdated }) {
           Suspend or manage this organization →
         </a>
       )}
+
+      <ConfirmDialog
+        open={confirmReopen}
+        onClose={() => setConfirmReopen(false)}
+        onConfirm={reopen}
+        busy={busy}
+        tone="primary"
+        title="Reopen this case?"
+        confirmLabel="Reopen case"
+        body={
+          <>
+            <p>
+              <strong className="font-semibold text-slate-800 dark:text-slate-100">{incident.title}</strong>{" "}
+              goes back to open and can be edited again. When it was resolved stays in the audit log.
+            </p>
+            <Label variant="console" htmlFor="ts-reopen-reason" className="mt-4">Reason (optional)</Label>
+            <Textarea id="ts-reopen-reason" variant="console" value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={300} />
+          </>
+        }
+      />
     </Drawer>
   );
 }
@@ -226,7 +276,27 @@ export default function Security() {
     reload();
   }, [orgFilter, reload]);
 
-  useInterval(reload, REFRESH_MS);
+  // The case in the drawer is read from the server by id — when it is opened, on every refresh and
+  // when an edit is refused — and never looked up in the list: filtered to "open", the list stops
+  // returning a case the moment someone else resolves it. Reads are numbered as they are sent and
+  // a copy only gives way to one asked for later, so a slow answer from before a resolution cannot
+  // unlock it again.
+  const reads = useRef(0);
+  const refreshCase = useCallback(async (id) => {
+    const asked = ++reads.current;
+    try {
+      const { data: incident } = await api.get(`/admin/incidents/${id}`);
+      setSelected((s) => (s && s.incident.id === incident.id && asked > s.asked ? { incident, asked } : s));
+    } catch {
+      // Keep the copy on screen: the server refuses edits to a resolved case whatever is shown
+      // here, and the next refresh asks again.
+    }
+  }, []);
+
+  useInterval(() => {
+    reload();
+    if (selected) refreshCase(selected.incident.id);
+  }, REFRESH_MS);
   const [ageSeconds, setAgeSeconds] = useState(0);
   useInterval(() => setAgeSeconds(Math.floor((Date.now() - data.fetched_at) / 1000)), 1000, Boolean(data));
 
@@ -247,8 +317,15 @@ export default function Security() {
     }));
   }, [organizationList]);
 
-  // If the drawer's selected row is stale after a reload, resync it to the fresh copy.
-  const selectedLive = selected ? incidents.find((i) => i.id === selected.id) || selected : null;
+  // Shows the copy at hand (a clicked row, or what a save returned) at once, then the case itself.
+  const openCase = (incident) => {
+    setSelected({ incident, asked: ++reads.current });
+    refreshCase(incident.id);
+  };
+  // Stable on purpose. This page re-renders every second (its age line), and ui/Overlay puts a
+  // layer back on top of the Escape stack whenever its onClose changes: with a fresh handler the
+  // drawer climbed above its own "Reopen this case?" question, and Escape closed the drawer.
+  const closeCase = useCallback(() => setSelected(null), []);
 
   const counts = useMemo(() => ({
     open: incidents.filter((i) => i.status === "open").length,
@@ -278,7 +355,9 @@ export default function Security() {
     { key: "commander", header: "Commander", render: (i) => i.commander || "—" },
     { key: "started_at", header: "Opened", align: "right", render: (i) => (i.started_at ? new Date(i.started_at).toLocaleDateString() : "—") },
     { key: "action", header: "Action", align: "right", render: (i) => (
-      <Button variant="secondary" size="sm" onClick={() => setSelected(i)} aria-label={`Open case ${i.title}`}>Open</Button>
+      <Button variant="secondary" size="sm" onClick={() => openCase(i)} aria-label={`${isResolved(i) ? "View" : "Open"} case ${i.title}`}>
+        {isResolved(i) ? "View" : "Open"}
+      </Button>
     ) },
   ];
 
@@ -342,7 +421,7 @@ export default function Security() {
           columns={columns}
           rows={rows}
           rowKey={(i) => i.id}
-          onRowClick={setSelected}
+          onRowClick={openCase}
           pageSize={10}
           minWidth={900}
           empty={{
@@ -354,7 +433,11 @@ export default function Security() {
       </Panel>
 
       <OpenCaseModal open={createOpen} onClose={() => setCreateOpen(false)} orgs={orgs} onCreated={reload} />
-      <CaseDrawer incident={selectedLive} open={Boolean(selected)} onClose={() => setSelected(null)} onUpdated={reload} />
+      <CaseDrawer
+        incident={selected?.incident} open={Boolean(selected)} onClose={closeCase}
+        onUpdated={(incident) => { openCase(incident); reload(); }}
+        onOutdated={(id) => { refreshCase(id); reload(); }}
+      />
     </ConsoleScreen>
   );
 }

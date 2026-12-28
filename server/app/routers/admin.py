@@ -89,6 +89,7 @@ from ..schemas.admin import (
     GovernanceRecordUpdate,
     IncidentCreate,
     IncidentOut,
+    IncidentReopen,
     IncidentUpdate,
     OrgCreate,
     OrgOut,
@@ -1597,6 +1598,16 @@ def list_incidents(
     return Page(items=items, total=total, page=page, page_size=page_size)
 
 
+@router.get("/incidents/{incident_id}", response_model=IncidentOut)
+def get_incident(incident_id: uuid.UUID, db: Session = Depends(get_db)):
+    """One case as it is now, whatever its status. The console re-reads the case it has open
+    here: the list above can be filtered so that it no longer returns that case."""
+    incident = crud.read_incident(db, incident_id)
+    if not incident:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Incident not found")
+    return incident
+
+
 @router.post("/incidents", response_model=IncidentOut, status_code=status.HTTP_201_CREATED)
 def create_incident(data: IncidentCreate, request: Request,
                     db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
@@ -1611,13 +1622,37 @@ def create_incident(data: IncidentCreate, request: Request,
 @router.patch("/incidents/{incident_id}", response_model=IncidentOut)
 def update_incident(incident_id: uuid.UUID, data: IncidentUpdate, request: Request,
                     db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
-    incident = crud.get_incident(db, incident_id)
+    """Change an active case. A resolved one is read-only: every change is refused, whatever the
+    console offered, and the refusal is audited. See reopen_incident for the way back."""
+    incident = crud.get_incident(db, incident_id, for_update=True)
     if not incident:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Incident not found")
     org_id = incident.org_id
+    changes = data.model_dump(exclude_none=True)
     out = crud.update_incident(db, incident, data)
+    if out is None:
+        _audit(db, admin, request, "incident.update_rejected", target_type="incident",
+               target_id=incident_id, org_id=org_id, meta={"requested": changes})
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "This case is resolved. Reopen it before changing it.")
     _audit(db, admin, request, "incident.update", target_type="incident",
-           target_id=incident_id, org_id=org_id, meta=data.model_dump(exclude_none=True))
+           target_id=incident_id, org_id=org_id, meta=changes)
+    return out
+
+
+@router.post("/incidents/{incident_id}/reopen", response_model=IncidentOut)
+def reopen_incident(incident_id: uuid.UUID, data: IncidentReopen, request: Request,
+                    db: Session = Depends(get_db), admin: User = Depends(require_super_admin)):
+    """Reopen a resolved case — a separate, deliberate action rather than a status edit.
+
+    crud.reopen_incident writes the audit entry itself, in the same transaction."""
+    incident = crud.get_incident(db, incident_id, for_update=True)
+    if not incident:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Incident not found")
+    out = crud.reopen_incident(db, incident, actor=admin, reason=data.reason,
+                               ip=security.client_ip(request))
+    if out is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only a resolved case can be reopened")
     return out
 
 
